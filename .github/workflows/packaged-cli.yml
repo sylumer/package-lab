@@ -5,6 +5,8 @@ name: Packaged CLI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [app-cli-web]
 
 permissions:
   contents: read
