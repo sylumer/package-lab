@@ -19,20 +19,23 @@ import { serveRequest, launchPlan, toLab, WEBKIT_ORIGINS } from './launch.js'
 import { createLrs, maskTokens, MAX_BODY } from './lrs.js'
 
 const INSTALL = 'WebKit runs need Playwright and WebKit, which aren’t set up yet. Set them up in the app (choose Browser › WebKit, or Settings › WebKit) or run: package-lab webkit install'
-// Where Playwright comes from, in order: node_modules (a source checkout), then the data folder's own copy (webkit-setup.js; its
-// browsers are kept there too, so PLAYWRIGHT_BROWSERS_PATH points at them). The data folder is the one the app or CLI uses
-// (PACKAGE_LAB_DATA, which the apps set for the runner). local and data are for tests.
+// Where Playwright comes from, in order: the data folder's own copy when it is set up there (webkit-setup.js; its browsers are kept
+// there too, so PLAYWRIGHT_BROWSERS_PATH points at them), then node_modules (a source checkout, `make webkit`). The data folder is the
+// one the app or CLI uses (PACKAGE_LAB_DATA, which the apps set for the runner). The data folder goes first because a build made from
+// a checkout with its dev dependencies may carry node_modules/playwright, whose browsers were never downloaded. local and data are for tests.
 // PACKAGE_LAB_NO_PLAYWRIGHT=1 makes it fail to load, as it does where it isn't set up: for tests.
 export async function loadPlaywright({ local = () => import('playwright'), data = dataFolder() } = {}) {
   if (process.env.PACKAGE_LAB_NO_PLAYWRIGHT) throw new Error(INSTALL)
+  const { lib, browsers } = paths(data)
+  if (status(data).installed) {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = browsers
+    return import(pathToFileURL(join(lib, 'index.mjs')).href)
+  }
   try { return await local() } catch (e) {
     // Only the package 'playwright' itself being absent is "not installed"; a module it needs that is missing is a different problem.
     if (e?.code !== 'ERR_MODULE_NOT_FOUND' || !/['"]playwright['"]/.test(String(e.message).split('\n')[0])) throw e
+    throw new Error(INSTALL)
   }
-  const { lib, browsers } = paths(data)
-  if (!status(data).installed) throw new Error(INSTALL)
-  process.env.PLAYWRIGHT_BROWSERS_PATH = browsers
-  return import(pathToFileURL(join(lib, 'index.mjs')).href)
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
