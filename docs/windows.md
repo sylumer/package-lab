@@ -94,6 +94,7 @@ that runs the suite on a Windows runner once it is pushed.
    beside `Package Lab.exe`). Then, in PowerShell, run `package-lab doctor`. Note: each line of its output, especially
    the Electron, Playwright and WebKit lines and the data folder.
 
-## Not yet tried on Windows
+## Checked in CI
 
-This build has been made and checked on a Mac, but never started on Windows.
+Windows x64 and arm64 are checked in CI: the unit and UI tests, the packaged command line from PowerShell and Command
+Prompt, WebKit set-up and a WebKit run. The steps above are for checking it by hand.

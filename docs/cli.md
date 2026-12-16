@@ -40,8 +40,9 @@ copy of Package Lab you installed it from. Package Lab has to be where it will s
 you unzipped to on Windows. It refuses to install from a temporary copy (one run from Downloads, or from a zip opened in
 Explorer) and says where to move it first. **Uninstall** removes only the command Package Lab made.
 
-If the command runs another copy, Package Lab points it at the copy you open, at launch, when **Keep the command line
-pointing at this copy** is on (the default). The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`, which
+If the command runs another copy, the installed Package Lab points it at the copy you open, at launch, when **Keep the command
+line pointing at this copy** is on (the default). It says so in a notice and in a line under **Command line** in Settings. On the
+Mac it asks first if that needs your administrator password. A copy run from the source never does this. The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`, which
 runs from the unzipped folder with no install. Open a new Terminal (PowerShell on Windows) after installing, then run
 `package-lab doctor`: it says which copy the command runs.
 
@@ -345,7 +346,7 @@ node -e "import('./src/instrument.js').then(m => { const t = JSON.parse(require(
 with the same test LMS, package files, changed files, pins, answers, profile and storage setting. It is an optional
 extra, not bundled (about 300 MB): `package-lab webkit install` downloads Playwright (the version this Package Lab pins,
 checked against its published checksum) and its WebKit into the data folder, where the app and the command line both
-find them. A source checkout that has Playwright in `node_modules` (`make webkit`) uses that instead. Without either the
+find them. That copy is used first; a source checkout with Playwright in `node_modules` (`make webkit`) is the fallback. Without either the
 command exits with status 2 and says so. `package-lab webkit` shows what is installed, `webkit update` fetches the
 version a newer Package Lab pins, and `webkit remove` gets the space back; `--json` prints the status
 (`installed`, `pinned`, `update`, `folder`). The same set-up is in the desktop app and web interface (Settings › WebKit).
@@ -929,6 +930,9 @@ When Package Lab is open, `serve` can't run: the app and `serve` would share one
 and says why. Either start the web interface from the app (**File › Web Interface › Start**, or the Package Lab icon in the
 menu bar or notification area), then run `serve --url` to print its address, or quit Package Lab and run `serve` again.
 The app can also start the web interface when it opens (Settings: **Start the web interface when Package Lab opens**).
+
+The other way round works too: if you open Package Lab while a `serve` is running, that `serve` process turns into the app, with its
+window, menu and status icon, and the web interface keeps running at the same address.
 
 ## settings
 

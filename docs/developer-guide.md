@@ -572,9 +572,9 @@ and `savedRun`. `launchPlan` takes `origins`: `WEBKIT_ORIGINS` (`https://lms.lab
 script put into every frame (storage mode, pins, shape and trace probes, then `probe.js`), for both browsers.
 
 **WebKit runner.** `src/webkit-runner.js` (`runWebkit`, `runJob`, and a script mode: `node webkit-runner.js job.json`)
-runs in Node, never Electron. `loadPlaywright()` tries `import('playwright')` (a source checkout), then the data folder's copy
+runs in Node, never Electron. `loadPlaywright()` uses the data folder's copy first, when it is set up
 (`<data>/webkit/playwright-core`, set up by `src/webkit-setup.js`, with `PLAYWRIGHT_BROWSERS_PATH` pointing at
-`<data>/webkit/browsers`); if neither is there (or `PACKAGE_LAB_NO_PLAYWRIGHT=1`) it throws "WebKit runs need Playwright and
+`<data>/webkit/browsers`), then `import('playwright')` (a source checkout, whose browsers may never have been downloaded); if neither is there (or `PACKAGE_LAB_NO_PLAYWRIGHT=1`) it throws "WebKit runs need Playwright and
 WebKit, which aren't set up yet…". The data folder is `PACKAGE_LAB_DATA`, which the apps set for the runner. Playwright is not
 bundled: it is a devDependency (pruned from the app), and `webkit-setup.js` downloads the pinned `playwright-core` from the npm
 registry (version, URL and sha512 in `src/webkit-pin.json`, written from `package-lock.json` by `npm run webkit-pin`; a test

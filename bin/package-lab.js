@@ -21,7 +21,7 @@ import { PROFILE_NAMES } from '../src/profiles.js'
 import { PACKS } from '../src/packs/index.js'
 import { loadPlaywright } from '../src/webkit-runner.js'
 import * as wk from '../src/webkit-setup.js'
-import { createServer } from 'node:net'
+import { createServer, connect as netConnect } from 'node:net'
 import { readSettings, writeSettings } from '../src/settings.js'
 import { parsePinFlag, parseAnswerFlag } from '../src/pins.js'
 import { entryFor } from '../src/overlay.js'
@@ -878,19 +878,22 @@ const commands = {
     if (o.json) console.log(JSON.stringify({ app, path, package: zip }, null, 1))
     return 0
   },
-  serve(o) {
+  async serve(o) {
     if (o.json && !o.url) fail('serve --json needs --url: a running server has no JSON output (it runs until stopped). For the address as JSON, use serve --url --json.')
     if (o.url) {
       const t = join(dataDir(), 'web-token')
       if (!existsSync(t)) fail('The web interface hasn’t been started yet, so there is no address. Run package-lab serve.')
       const url = `http://${o.host && o.host !== '0.0.0.0' ? o.host : o.host ? 'localhost' : '127.0.0.1'}:${o.port ?? readSettings(dataDir()).port}/?token=${readFileSync(t, 'utf8').trim()}`
       console.log(o.json ? JSON.stringify({ url }, null, 1) : url)
+      // The token is kept between starts, so the address prints even when nothing is serving: say so (stderr, so scripts still get the address).
+      const port = +(o.port ?? readSettings(dataDir()).port), listening = await new Promise(done => { const c = netConnect({ port, host: '127.0.0.1' }, () => { c.end(); done(true) }); c.on('error', () => done(false)); c.setTimeout(1000, () => { c.destroy(); done(false) }) })
+      if (!listening) console.error(`Nothing is serving on port ${port} right now: start the web interface (File › Web Interface › Start in Package Lab, or package-lab serve), then use this address.`)
       return 0
     }
     const [bin, pre] = electron()
     const args = [...pre, `--serve=${+(o.port ?? readSettings(dataDir()).port) || readSettings(dataDir()).port}`, `--host=${o.host ?? '127.0.0.1'}`, ...(o.window ? [] : ['--no-window']), ...(o['show-runs'] ? ['--show-runs'] : [])]
     const child = spawn(bin, args, { stdio: ['ignore', 'inherit', 'inherit'] })
-    if (!o.host || o.host === '127.0.0.1') console.error('Only this Mac can reach it. To reach it from another device: --host 0.0.0.0 (anyone on your network with the address can use it), or an SSH tunnel. Stop with Ctrl-C.')
+    if (!o.host || o.host === '127.0.0.1') console.error('Only this computer can reach it. To reach it from another device: --host 0.0.0.0 (anyone on your network with the address can use it), or an SSH tunnel. Stop with Ctrl-C.')
     for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => child.kill())
     child.on('exit', code => process.exit(code ?? 0))
     return null

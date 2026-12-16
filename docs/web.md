@@ -21,8 +21,8 @@ click it to copy the address. **File › Web Interface** then also has Stop, Cop
 
 **Settings…** (⌘, on the Mac, Ctrl+, on Windows, in the **Package Lab** menu) has the port, **Allow other devices on this
 network** (off: only this computer can use it) and **Start the web interface when Package Lab opens** (off by default).
-Changing the port or network access while the web interface is running restarts it. If the port is in use, Package Lab
-says so and opens Settings.
+Changing the port or network access while the web interface is running restarts it; changing anything else doesn't. If the
+port is in use, Package Lab says so and offers to open Settings.
 
 ### The status icon
 
@@ -32,8 +32,8 @@ outline when off, filled when on. Its tooltip gives the address while it is on. 
 **Start Web Interface** or **Stop Web Interface**, **Copy Address** (when on) and **Quit**.
 
 Closing the last window keeps Package Lab running while the web interface is on. On Windows it stays in the notification
-area, and a notice says so once. On the Mac it stays in the Dock. With the web interface off and no window open, Package
-Lab quits as it always did.
+area, and a notice says so once. On the Mac it stays in the Dock, with the web interface on or off, as Mac apps do. On
+Windows, with the web interface off, closing the last window quits Package Lab.
 
 From the command line:
 
@@ -43,6 +43,8 @@ package-lab serve
 
 Package Lab and `serve` can't both be open. With the app open, `serve` says why and exits, and says what to do: start the
 web interface from the app and run `package-lab serve --url` to print its address, or quit the app and run `serve` again.
+The other way round, opening the app while a `serve` is running turns that `serve` into the app: one Package Lab uses a
+data folder, and the web interface carries on.
 
 This prints an address like `http://127.0.0.1:4880/?token=3f9c…`. Open it in a browser. It runs until you press Ctrl-C.
 
