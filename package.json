@@ -23,7 +23,8 @@
     "guide:pdf": "node scripts/guide-pdf.js",
     "package": "node scripts/package.js",
     "install-app": "node scripts/package.js --install",
-    "alfred": "node scripts/alfred.js"
+    "alfred": "node scripts/alfred.js",
+    "webkit-pin": "node scripts/webkit-pin.js"
   },
   "devDependencies": {
     "@electron/packager": "^18.4.4",

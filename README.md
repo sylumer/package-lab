@@ -68,11 +68,14 @@ npm run install-app
 ```
 This builds `Package Lab.app` and puts it in Applications, so it appears in Finder's **Open With** and Launchpad.
 
-WebKit runs (Safari's engine) need Playwright, which is optional:
+WebKit runs (Safari's engine) need Playwright and its WebKit, about 300 MB, which are not bundled. Choose **Browser › WebKit**
+in the app and press **Set up WebKit…** (or use **Settings › WebKit**), or from a terminal:
 
 ```bash
-npm i -D playwright && npx playwright install webkit
+package-lab webkit install
 ```
+
+From a source checkout, `make webkit` works too.
 
 ## Quick start
 

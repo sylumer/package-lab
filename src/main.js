@@ -28,6 +28,7 @@ import { startWeb } from './web.js'
 import { DEFAULT_PORT, readSettings, writeSettings } from './settings.js'
 import { DOCS, GUIDE, inlineImages } from './docs.js'
 import { buildKit, KIT } from './practice.js'
+import * as webkit from './webkit-setup.js'
 import { normaliseOptions, cliCommand, packagePath, optionsSummary } from './options.js'
 import { overlayFiles, overrideList, entryBuffer, isText } from './overlay.js'
 import { unified } from './textdiff.js'
@@ -457,7 +458,7 @@ async function beginWebkit({ plan, itemIndex, cmi }) {
   writeFileSync(zip, pkg.zip)
   writeFileSync(job, JSON.stringify({ zip, name: pkg.name, item: itemIndex, options: o, cmi, out: join(dir, 'run.json'), stop: join(dir, 'stop'), ready: join(dir, 'ready'), wait: o.auto || 3600 }))
   // This binary as plain Node: the Electron it is, with ELECTRON_RUN_AS_NODE.
-  const child = spawn(process.execPath, [join(import.meta.dirname, 'webkit-runner.js'), job], { env: runnerEnv(process.env), stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'webkit-runner.js'), job], { env: { ...runnerEnv(process.env), PACKAGE_LAB_DATA: app.getPath('userData') }, stdio: ['ignore', 'ignore', 'pipe'] })   // the data folder as this app has it (portable copies too): where WebKit was set up
   let err = ''
   child.stderr.on('data', d => { err = (err + d).slice(-4000) })
   const exited = new Promise(r => child.on('exit', code => { r(code); a.webkit && (a.webkit.done = true) })), ready = join(dir, 'ready')
@@ -698,6 +699,11 @@ const handlers = {
     const settings = writeSettings(app.getPath('userData'), { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }) })
     applyTheme(); return { settings, free: await portFree(settings.port) }
   },
+  // WebKit setup (W1, src/webkit-setup.js). Also in the web interface: they take nothing from the page (a fixed, pinned download into the data folder),
+  // and someone who chooses WebKit there would otherwise be stuck, so they aren't DESKTOP_ONLY.
+  'webkit-status': () => ({ ...webkit.status(app.getPath('userData')), explain: webkit.EXPLAIN, windows: process.platform === 'win32' }),
+  'webkit-install': async () => { await webkit.install({ data: app.getPath('userData'), onProgress: text => emit('webkit-progress', text) }); return handlers['webkit-status']() },
+  'webkit-remove': () => { webkit.remove(app.getPath('userData')); return handlers['webkit-status']() },
   docs: () => DOCS,
   guide: () => GUIDE,
   doc: ({ name }) => {   // name comes from a browser in the web interface: only the bundled docs. Their PNG images come inline (docs.js inlineImages).

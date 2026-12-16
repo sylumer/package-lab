@@ -19,6 +19,7 @@ import { normaliseOptions, VIEWPORTS } from '../src/options.js'
 import { PROFILE_NAMES } from '../src/profiles.js'
 import { PACKS } from '../src/packs/index.js'
 import { loadPlaywright } from '../src/webkit-runner.js'
+import * as wk from '../src/webkit-setup.js'
 import { createServer } from 'node:net'
 import { readSettings, writeSettings } from '../src/settings.js'
 import { parsePinFlag, parseAnswerFlag } from '../src/pins.js'
@@ -68,6 +69,8 @@ Commands
   diff <a.zip> <b.zip>      What changed between two packages: files (with text diffs), manifest, loading path and findings. --run also runs both.
   batch <folder | zips…>    Check every package in a folder (or the zips named): one row each, with its verdict. --run runs each one too.
   report <package.zip | run.json>
+  webkit [install | update | remove]
+                            Set up, update or remove what WebKit runs need (Playwright and WebKit, about 300 MB, kept in the data folder). With no word: show what is set up.
                             Write an HTML report: of the package (or, with --run, of a run), or of a saved run.
   open [package.zip]        Open the desktop app, optionally with a package.
   serve                     Start the web interface, to use Package Lab from another device.
@@ -102,7 +105,7 @@ Options for run (and report --run)
                             successfactors, docebo, totara, blackboard or canvas. Presets are approximations.
   --profile-file <x.json>   A custom profile: { "base": "moodle", "contentOrigin": "other", … } (see the user guide).
   --browser <name>          chromium (default, the app's own Chromium) or webkit (Safari's engine, through Playwright: no coverage, caught
-                            errors or code tracing; needs npm i -D playwright && npx playwright install webkit).
+                            errors or code tracing; needs package-lab webkit install first).
   --viewport <size>         A device size: iphone, ipad, android-phone, or WIDTHxHEIGHT like 390x844. Default: the window as it is.
   --storage <mode>          Storage in the content's frames: normal (default), blocked (what Safari does for content in another site's
                             page) or partitioned (empty at the start of the run).
@@ -178,6 +181,9 @@ Options for report
   --key <file.json>         A key file from --key-out, to hash names the same way again.
   --json                    Print JSON instead of text: the verdict, counts and findings, and the HTML to --out (needs --out or
                             --open). With --redact the JSON has no findings or verdict title.
+
+Options for webkit
+  --json                    Print the status as JSON (what is installed, the version this Package Lab pins, whether an update is waiting).
 
 Options for serve
   --port <n>                Default: the port in Settings (4880 unless changed).
@@ -442,7 +448,7 @@ function runWebkit(pkg, item, o, options, dir, out) {
   const traceFile = join(dir, 'webkit-trace.json'), jobFile = join(dir, 'webkit-job.json')
   writeFileSync(jobFile, JSON.stringify({ zip: pkg.path, item: item.index, options, cmi, out: traceFile, wait: options.wait }))
   const r = spawnSync(process.execPath, [join(APP_DIR, 'src', 'webkit-runner.js'), jobFile], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: (options.wait + 20) * 1000, killSignal: 'SIGKILL',   // it ends itself soon after its wait
-    env: runnerEnv(process.env) })
+    env: { ...runnerEnv(process.env), PACKAGE_LAB_DATA: dataDir() } })   // the data folder where WebKit was set up
   if (!existsSync(traceFile)) {
     rmSync(dir, { recursive: true, force: true })
     fail((r.stderr ?? '').split('\n').filter(l => l.trim()).slice(-3).join('\n') || `The WebKit run didn’t finish${r.error ? `: ${r.error.message}` : r.status ? ` (exit ${r.status})` : ''}.`)
@@ -557,7 +563,7 @@ const commands = {
     let app = null; try { app = electron()[0] } catch { /* shown below */ }
     add('electron', 'Electron, to run packages', !!app, app ? `${app}` : `Not installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)} Checking packages still works.`)
     let webkit = false, wkDetail
-    try { const pw = await loadPlaywright(); webkit = existsSync(pw.webkit.executablePath()); wkDetail = webkit ? 'Playwright and its WebKit are installed.' : 'Playwright is installed but not WebKit: npx playwright install webkit' } catch (e) { wkDetail = e.message }
+    try { const pw = await loadPlaywright(); webkit = existsSync(pw.webkit.executablePath()); wkDetail = webkit ? 'Playwright and its WebKit are installed.' : 'Playwright is installed but not WebKit: package-lab webkit install' } catch (e) { wkDetail = e.message }
     add('webkit', 'Playwright and WebKit, for --browser webkit', webkit, wkDetail)
     add('data', 'Data folder', existsSync(data), existsSync(data) ? data : `${data} doesn’t exist yet: the desktop app or serve creates it.`)
     // Free on this Mac only (127.0.0.1) and on the network (0.0.0.0): a server bound to either one blocks `serve`.
@@ -578,7 +584,7 @@ const commands = {
       // What to do next, from the checks that failed.
       const tips = []
       if (!app) tips.push('Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
-      if (!webkit) tips.push('WebKit runs are optional: npm i -D playwright && npx playwright install webkit, in the package-lab folder.')
+      if (!webkit) tips.push('WebKit runs are optional: package-lab webkit install (or Settings › WebKit in the desktop app) downloads what they need, about 300 MB.')
       if (!free) tips.push(`serve needs a free port: use serve --port with another number, or stop what is using ${port}.`)
       console.log(tips.length ? `\nTo do:\n${tips.map(t => `  · ${t}`).join('\n')}` : '\nReady: this Mac can check and run SCORM packages.')
     }
@@ -897,6 +903,22 @@ const commands = {
     if (key) console.log(o.json ? JSON.stringify({ port: s.port }, null, 1) : s.port)
     else if (o.json) console.log(JSON.stringify({ ...s, path }, null, 1))
     else console.log(`port: ${s.port}\n(kept in ${path})`)
+    return 0
+  },
+  // WebKit's set-up (src/webkit-setup.js): status, install, update, remove. The same download the desktop app's Settings › WebKit makes.
+  async webkit(o) {
+    const data = dataDir(), [sub, extra] = o._
+    if (extra !== undefined || (sub !== undefined && !['install', 'update', 'remove'].includes(sub))) fail('Usage: package-lab webkit [install | update | remove]')
+    let s = wk.status(data)
+    if (sub === 'update' && !s.installed) fail('WebKit isn’t set up yet: package-lab webkit install')
+    if (sub === 'install' || (sub === 'update' && s.update)) {
+      let last = 0   // Playwright reports every few kilobytes: show about one line a second
+      s = await wk.install({ data, onProgress: l => { if (!o.json && (!/%/.test(l) || Date.now() - last > 1000)) { last = Date.now(); console.error(l) } } })
+    } else if (sub === 'remove') s = wk.remove(data)
+    else if (sub === 'update' && !o.json) console.log('WebKit is up to date.')
+    if (o.json) console.log(JSON.stringify(s, null, 1))
+    else console.log(!s.installed ? `WebKit isn’t set up. package-lab webkit install downloads about ${s.size} into ${s.folder}.`
+      : `WebKit is set up: Playwright ${s.installed}, in ${s.folder}${s.update ? `\nAn update is available (${s.pinned}): package-lab webkit update` : ''}`)
     return 0
   },
   version(o) { console.log(o.json ? JSON.stringify({ version: VERSION }, null, 1) : VERSION); return 0 },
