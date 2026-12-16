@@ -140,6 +140,11 @@
   <p id="set-network-row"><label><input type="checkbox" id="set-network"> Allow other devices on this network</label></p>
   <p class="muted small" id="set-network-help">Off: only this computer can use the web interface. On: anyone on your network who has its address can.</p>
   <p id="set-autostart-row"><label><input type="checkbox" id="set-autostart"> Start the web interface when Package Lab opens</label></p>
+  <fieldset id="set-cli"><legend>Command line</legend>
+    <p id="cli-state" role="status">Checking…</p>
+    <p><button type="button" id="cli-install">Install</button> <button type="button" class="secondary" id="cli-uninstall">Uninstall</button></p>
+    <p><label><input type="checkbox" id="cli-keep"> Keep the command line pointing at this copy</label></p>
+    <p class="muted small">Puts <code>package-lab</code> on your PATH, so Terminal or PowerShell can check and run packages, and run many at once. When the command runs another copy of Package Lab, it is updated to this one at launch.</p></fieldset>
   <p class="muted small" id="set-status" role="status"></p>
   <form method="dialog"><button class="secondary" id="set-cancel">Close</button> <button type="button" id="set-save">Save port</button></form></dialog>
 <dialog id="record-dialog" aria-labelledby="record-title"><h2 id="record-title"></h2><p id="record-note" class="muted small"></p>

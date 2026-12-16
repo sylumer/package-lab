@@ -28,6 +28,7 @@ import { normaliseOptions, cliCommand, VIEWPORTS, viewportName, optionsSummary }
 import { PRESETS, planVariants, runResult, summarise, experimentFindings } from '../src/experiments.js'
 import { diffLines, unified } from '../src/textdiff.js'
 import { markdown, slugOf, headings, searchDocs, keysFor } from '../src/ui/markdown.js'
+import { MARKER, shQuote, macWrapper, winWrapper, winRelativeWrapper, wrapper, wrapperInfo, sameApp, targets, isTemporary, findOnPath, launchAction, statusText, parseRegQuery, regAddArgs, pathHas, pathWith, pathWithout } from '../src/cli-install.js'
 import { dataDir, appBinaries, executable, openCommand, installHint, dataOverride, PORTABLE_DIR, runnerEnv, electronChoice, nodeEnv, cliDataDir } from '../src/platform.js'
 import icoWriter from '../scripts/ico.cjs'
 import { DOCS, GUIDE, MAX_IMAGE, inlineImages } from '../src/docs.js'
@@ -53,7 +54,7 @@ import './codeview.js'
 import './batch.js'
 import vm from 'node:vm'
 
-const base = fileURLToPath(new URL('../src/sample/', import.meta.url)), work = mkdtempSync(join(tmpdir(), 'package-lab-'))
+const cli0 = fileURLToPath(new URL('../bin/package-lab.js', import.meta.url)), base = fileURLToPath(new URL('../src/sample/', import.meta.url)), work = mkdtempSync(join(tmpdir(), 'package-lab-'))
 // Fixtures are zipped, and written zips checked, by an outside tool, not our own zip.js: Info-ZIP, or on Windows
 // (which has neither zip nor unzip) its built-in tar.exe, which writes zips and checks their CRCs as it extracts.
 const isWin = process.platform === 'win32'
@@ -1625,11 +1626,14 @@ console.log('redact: unit ok')
 console.log('completion and experiment report: unit ok')
 {
   const d = mkdtempSync(join(tmpdir(), 'pl-settings-'))
-  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false }, 'settings: defaults with no file (the web interface is local only, and off at start)')
+  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }, 'settings: defaults with no file (the web interface is local only, and off at start)')
   writeFileSync(join(d, 'settings.json'), '{nope'); assert.equal(readSettings(d).port, 4880, 'settings: corrupt JSON falls back')
   writeFileSync(join(d, 'settings.json'), '{"port":80}'); assert.equal(readSettings(d).port, 4880, 'settings: an invalid saved port falls back')
   for (const bad of [80, 70000, 'abc', 4880.5]) { assert.ok(!validPort(bad)); assert.throws(() => writeSettings(d, { port: bad }), /1024 to 65535/, 'settings: rejects ' + bad) }
-  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false }, 'settings: round trip')
+  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }, 'settings: round trip')
+  // The command line (A2): kept pointing at this copy unless turned off; a cancelled update is remembered by version.
+  assert.deepEqual([writeSettings(d, { keepCli: false }).keepCli, writeSettings(d, { cliDeclined: '0.4.0' }).cliDeclined, readSettings(d).keepCli], [false, '0.4.0', false], 'settings: keepCli and cliDeclined are kept')
+  assert.throws(() => writeSettings(d, { keepCli: 'no' }), /on or off/, 'settings: keepCli is a boolean'); assert.throws(() => writeSettings(d, { cliDeclined: 4 }), /version/, 'settings: cliDeclined is a string')
   // The appearance (E3.4): system, light or dark; anything else reads as system and is refused on write.
   writeFileSync(join(d, 'settings.json'), '{"theme":"dark"}'); assert.equal(readSettings(d).theme, 'dark', 'settings: a saved theme is read')
   writeFileSync(join(d, 'settings.json'), '{"theme":"blue"}'); assert.equal(readSettings(d).theme, 'system', 'settings: an invalid saved theme falls back')
@@ -1787,6 +1791,72 @@ console.log('markdown: unit ok')
   assert.equal(cliDataDir('win32', {}, 'C:\\Users\\a', {}, 'E:\\Lab', true), roam, 'cliDataDir: from the source the folder is ignored')
   assert.equal(cliDataDir('win32', { PACKAGE_LAB_DATA: 'D:\\d' }, 'C:\\Users\\a', ev, 'E:\\Lab', true), 'D:\\d', 'cliDataDir: PACKAGE_LAB_DATA wins')
   assert.equal(cliDataDir('darwin', {}, '/Users/a', ev, '/x/Contents/MacOS', true), '/Users/a/Library/Application Support/Package Lab', 'cliDataDir: the Mac has no portable folder')
+  // A2: the command line installed from the app (src/cli-install.js).
+  {
+    const mac = ["/Applications/Package Lab.app/Contents/MacOS/Package Lab", "/Applications/Package Lab.app/Contents/Resources/app/bin/package-lab.js"]
+    const text = macWrapper(...mac)
+    assert.equal(text, `#!/bin/sh\n# ${MARKER}. Runs the command line inside the app below; reinstall from Package Lab if the app moves.\nELECTRON_RUN_AS_NODE=1 exec '${mac[0]}' '${mac[1]}' "$@"\n`, 'cli-install: the Mac wrapper')
+    assert.equal(text.split('\n')[1].includes(MARKER), true, 'cli-install: the marker is on the second line')
+    for (const odd of ["/Users/o'brien/My Apps/Package Lab.app/Contents/MacOS/Package Lab", '/x/$HOME `id` "q"/PL', "'", "a''b"]) {
+      assert.deepEqual(wrapperInfo('darwin', macWrapper(odd, odd + '/s.js')), { exe: odd, script: odd + '/s.js', relative: false }, `cli-install: Mac path read back: ${odd}`)
+      assert.equal(shQuote(odd).replace(/'\\''/g, ''), "'" + odd.replace(/'/g, '') + "'", 'cli-install: shQuote closes the quotes only around an apostrophe')
+    }
+    const win = ['C:\\Program Files\\Package Lab\\Package Lab.exe', 'C:\\Program Files\\Package Lab\\resources\\app\\bin\\package-lab.js']
+    const wtext = winWrapper(...win)
+    assert.equal(wtext, ['@echo off', `rem ${MARKER}. Runs the command line inside the folder below; reinstall from Package Lab if the folder moves.`, 'setlocal', 'set ELECTRON_RUN_AS_NODE=1', `"${win[0]}" "${win[1]}" %*`, 'exit /b %ERRORLEVEL%', ''].join('\r\n'), 'cli-install: the Windows wrapper')
+    for (const odd of ['C:\\a b\\R&D\\100%\\x^y\\Package Lab.exe', 'D:\\%PATH%\\^&\\PL.exe', 'C:\\50%%\\PL.exe']) {
+      const t = winWrapper(odd, odd + '.js')
+      assert.ok(t.includes(`"${odd.replace(/%/g, '%%')}" `), `cli-install: % is doubled in ${odd}`)
+      assert.deepEqual(wrapperInfo('win32', t), { exe: odd, script: odd + '.js', relative: false }, `cli-install: Windows path read back: ${odd}`)
+    }
+    const rel = winRelativeWrapper()
+    assert.ok(rel.includes('\r\n"%~dp0Package Lab.exe" "%~dp0resources\\app\\bin\\package-lab.js" %*\r\n') && rel.split('\r\n')[1].includes(MARKER), 'cli-install: the zip\'s wrapper is relative to itself')
+    assert.deepEqual(wrapperInfo('win32', rel), { exe: null, script: null, relative: true }, 'cli-install: a relative wrapper is read as relative')
+    assert.equal(wrapper('win32', ...win), wtext); assert.equal(wrapper('darwin', ...mac), text)
+    for (const [pl, t] of [['darwin', '#!/bin/sh\necho hi\n'], ['darwin', ''], ['win32', '@echo off\r\nnode x.js\r\n'], ['win32', 'x']]) assert.equal(wrapperInfo(pl, t), null, `cli-install: ${pl} file without the marker is not ours`)
+    assert.ok(sameApp('win32', 'C:\\Lab\\PL.exe', 'c:/lab/pl.exe') && !sameApp('darwin', '/a/PL', '/A/PL') && !sameApp('darwin', null, '/a'), 'cli-install: sameApp')
+    // Where it goes, and the tests-only override.
+    assert.deepEqual(targets('darwin', {}, '/Users/a'), ['/usr/local/bin/package-lab', '/Users/a/.local/bin/package-lab'], 'cli-install: Mac locations')
+    assert.deepEqual(targets('win32', { LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, 'C:\\Users\\a'), ['C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\package-lab.cmd'], 'cli-install: Windows location')
+    assert.deepEqual(targets('win32', {}, 'C:\\Users\\a'), ['C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\package-lab.cmd'], 'cli-install: Windows without LOCALAPPDATA')
+    assert.deepEqual(targets('darwin', { PACKAGE_LAB_CLI_DIR: '/t' }, '/Users/a'), ['/t/package-lab'], 'cli-install: PACKAGE_LAB_CLI_DIR replaces them (Mac)')
+    assert.deepEqual(targets('win32', { PACKAGE_LAB_CLI_DIR: 'C:\\t' }, 'C:\\Users\\a'), ['C:\\t\\package-lab.cmd'], 'cli-install: PACKAGE_LAB_CLI_DIR replaces it (Windows)')
+    // Copies that won't stay put.
+    assert.ok(isTemporary('darwin', '/private/var/folders/x/AppTranslocation/ABC/d/Package Lab.app/Contents/MacOS/Package Lab', {}), 'cli-install: a translocated app is temporary')
+    assert.ok(!isTemporary('darwin', '/Applications/Package Lab.app/Contents/MacOS/Package Lab', {}) && !isTemporary('darwin', '/Users/a/Downloads/Package Lab.app/Contents/MacOS/Package Lab', {}), 'cli-install: an app in Applications or Downloads (moved, not translocated) is not')
+    const tmpEnv = { TEMP: 'C:\\Users\\a\\AppData\\Local\\Temp', TMP: 'C:\\Users\\a\\AppData\\Local\\Temp\\' }
+    for (const exe of ['C:\\Users\\a\\AppData\\Local\\Temp\\Temp1_Package-Lab-win-x64.zip\\Package Lab-win32-x64\\Package Lab.exe', 'c:\\users\\a\\appdata\\local\\temp\\7zO1\\Package Lab.exe', 'D:\\Scratch\\t\\Package Lab.exe'])
+      assert.equal(isTemporary('win32', exe, exe.startsWith('D:') ? { TEMP: 'D:\\Scratch\\t\\' } : tmpEnv), true, `cli-install: temporary on Windows: ${exe}`)
+    for (const exe of ['C:\\Program Files\\Package Lab\\Package Lab.exe', 'C:\\Users\\a\\Temporary Lab\\Package Lab.exe', 'C:\\Users\\a\\AppData\\Local\\Temporary\\PL.exe', 'C:\\Users\\a\\Downloads\\Package Lab\\Package Lab.exe'])
+      assert.equal(isTemporary('win32', exe, tmpEnv), false, `cli-install: not temporary on Windows: ${exe}`)
+    // On the PATH.
+    assert.equal(findOnPath('darwin', { PATH: '/a:/b:/c' }, f => f === '/b/package-lab' || f === '/c/package-lab'), '/b/package-lab', 'cli-install: the first on the PATH wins')
+    assert.equal(findOnPath('win32', { Path: 'C:\\a;C:\\b' }, f => f === 'C:\\b\\package-lab.cmd'), 'C:\\b\\package-lab.cmd', 'cli-install: Windows looks for package-lab.cmd')
+    assert.equal(findOnPath('darwin', {}, () => true), null, 'cli-install: no PATH, no command')
+    // D8: when the app updates the command on its own.
+    const la = o => launchAction({ state: 'other', keep: true, declined: '', version: '0.4.0', needsAdmin: false, ...o })
+    assert.deepEqual([la({}), la({ state: 'this' }), la({ state: 'none' }), la({ keep: false }), la({ needsAdmin: true }), la({ needsAdmin: true, declined: '0.4.0' }), la({ needsAdmin: true, declined: '0.3.0' }), la({ declined: '0.4.0' })],
+      ['update', 'none', 'none', 'none', 'ask', 'none', 'ask', 'update'], 'cli-install: launchAction')
+    assert.deepEqual([statusText({ state: 'none' }), statusText({ state: 'none', foreign: '/b/package-lab' }), statusText({ state: 'this', path: '/u/package-lab' }), statusText({ state: 'other', path: '/u/package-lab', runs: '/old/PL', runsExists: true }), statusText({ state: 'other', path: '/u/p', runs: '/old/PL', runsExists: false })],
+      ['Not installed.', 'Not installed. A different package-lab at /b/package-lab was left alone.', 'Installed at /u/package-lab, runs this copy.', 'Installed at /u/package-lab, runs another copy (/old/PL).', 'Installed at /u/p, runs another copy (/old/PL, which is gone).'], 'cli-install: statusText')
+    // The Windows user PATH: read unexpanded, written as REG_EXPAND_SZ, nothing lost.
+    const q = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\\r\n\r\n'
+    assert.equal(parseRegQuery(q), '%USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\', 'cli-install: reg query value, unexpanded'); assert.equal(parseRegQuery('ERROR: The system was unable to find the specified registry key or value.'), '', 'cli-install: no user PATH yet')
+    const v = parseRegQuery(q)
+    assert.equal(pathWith(v, 'D:\\PL'), v + ';D:\\PL', 'cli-install: pathWith appends'); assert.equal(pathWith(v, 'c:\\lab'), v, 'cli-install: pathWith knows what is there (case, trailing backslash)'); assert.equal(pathWith('', 'D:\\PL'), 'D:\\PL')
+    assert.equal(pathWithout(v, 'C:\\LAB'), '%USERPROFILE%\\bin;C:\\Tools', 'cli-install: pathWithout keeps the rest, unexpanded'); assert.ok(pathHas(v, 'C:\\Tools\\') && !pathHas(v, 'C:\\Too'))
+    assert.deepEqual(regAddArgs('a;%B%'), ['add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', 'a;%B%', '/f'], 'cli-install: reg add writes REG_EXPAND_SZ, never setx')
+    // The wrapper, run: the program and script paths hold awkward characters, the arguments arrive, and the exit status comes back.
+    const odd = join(mkdtempSync(join(tmpdir(), 'pl-cli-')), isWin ? 'a b & R&D 100% ^x' : "it's a b $x `y` & z"), cmdPath = join(odd, isWin ? 'package-lab.cmd' : 'package-lab')
+    mkdirSync(odd); writeFileSync(join(odd, 'echo.js'), 'console.log(process.argv.slice(2).join("|")); process.exit(+process.env.PL_EXIT || 0)')
+    writeFileSync(cmdPath, wrapper(process.platform, process.execPath, join(odd, 'echo.js')), { mode: 0o755 })
+    const via = (args, env = {}) => spawnSync(isWin ? `"${cmdPath}"` : cmdPath, args, { encoding: 'utf8', shell: isWin, env: { ...process.env, ...env } })
+    let r = via(['one', '--two']); assert.deepEqual([r.status, r.stdout.trim()], [0, 'one|--two'], 'cli-install: the wrapper runs the script with its arguments')
+    r = via(['x'], { PL_EXIT: '3' }); assert.equal(r.status, 3, 'cli-install: the wrapper passes the exit status on')
+    const cliVersion = spawnSync(process.execPath, [cli0, '--version'], { encoding: 'utf8' }).stdout.trim(), real = join(odd, isWin ? 'real.cmd' : 'real'); writeFileSync(real, wrapper(process.platform, process.execPath, cli0), { mode: 0o755 })
+    r = spawnSync(isWin ? `"${real}"` : real, ['--version'], { encoding: 'utf8', shell: isWin }); assert.equal(r.stdout.trim(), cliVersion, 'cli-install: the wrapper runs bin/package-lab.js --version')
+    rmSync(dirname(odd), { recursive: true, force: true })
+  }
   // E6.2: the ICO writer: a header for 4 images, the right offsets, PNG signatures there.
   {
     const png = n => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(n, 7)]), sizes = [16, 32, 48, 256], datas = sizes.map((s, i) => png(10 + i))
@@ -1988,6 +2058,22 @@ if (!process.argv.includes('--unit')) {
     if (!existsSync('/Applications/Package Lab.app')) assert.ok(noApp.app === null, 'doctor: no app is reported as null')
     assert.match(node(['doctor'], { env: emptyEnv }).stdout, /(no|ok) +Package Lab(\.app)?,/, 'doctor: text reports the app (installed or not: it looks in /Applications, not HOME)')
     assert.match(node(['doctor']).stdout, /Ready:|To do:/, 'doctor: text summary with advice')
+    // doctor (A2): the package-lab on the PATH, ours or not, and whether what it runs is there.
+    {
+      const bin = join(fakeHome, 'cmdbin'), name = isWin ? 'package-lab.cmd' : 'package-lab', pathEnv = { ...env, PATH: bin + (isWin ? ';' : ':') + (process.env.PATH ?? process.env.Path), Path: undefined }
+      mkdirSync(bin, { recursive: true })
+      assert.equal(JSON.parse(node(['doctor', '--json'], { env: { ...env, PATH: process.env.PATH, Path: process.env.Path } }).stdout).command, null, 'doctor: no command on the PATH is null')
+      writeFileSync(join(bin, name), wrapper(process.platform, process.execPath, cli))
+      let c = JSON.parse(node(['doctor', '--json'], { env: pathEnv }).stdout).command
+      assert.deepEqual([c.path, c.runs, c.exists, c.thisCopy], [join(bin, name), process.execPath, true, false], 'doctor: our wrapper on the PATH, found, from the source (not "this copy")')
+      assert.match(node(['doctor'], { env: pathEnv }).stdout, /ok +package-lab on the PATH/, 'doctor: the text says so')
+      writeFileSync(join(bin, name), wrapper(process.platform, join(bin, 'gone'), cli))
+      c = JSON.parse(node(['doctor', '--json'], { env: pathEnv }).stdout).command
+      assert.deepEqual([c.runs, c.exists], [join(bin, 'gone'), false], 'doctor: a wrapper whose app is gone is reported')
+      assert.match(node(['doctor'], { env: pathEnv }).stdout, /points at a copy of Package Lab that is gone/, 'doctor: and the To do says so')
+      writeFileSync(join(bin, name), '#!/bin/sh\necho npm link\n'); c = JSON.parse(node(['doctor', '--json'], { env: pathEnv }).stdout).command
+      assert.deepEqual([c.runs, c.exists], [null, true], 'doctor: a package-lab that isn’t ours is found, and left at that')
+    }
 
     // Alfred (P5.2): the build lints, the ⇧↩ action runs the standard experiment, the scripts are valid shell, and Fix never overwrites.
     if (isMac) {

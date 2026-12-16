@@ -2,7 +2,7 @@
 // visible behaviour breaks. Run by `npm run test:ui`, and by `node test/test.js --slow`. The helpers are exported so
 // later work packages and scripts/screenshots.js can drive the same window. The app keeps its data in a temp folder.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -18,6 +18,7 @@ const root = join(fileURLToPath(new URL('.', import.meta.url)), '..')
 let app = null, win = null, work = null
 export const errors = []   // uncaught errors from any window this file opened
 const dir = () => work ??= mkdtempSync(join(tmpdir(), 'package-lab-ui-'))
+export const cliDir = () => join(dir(), 'cli bin')
 
 // The `good` fixture, built the way test/test.js builds it: src/sample, zipped.
 export function goodZip() {
@@ -31,7 +32,7 @@ export function goodZip() {
 // Starts the app (with a package, if given) on a throwaway data folder, and returns its window.
 export async function start(zip) {
   await close()
-  app = await _electron.launch({ args: zip ? [root, zip] : [root], env: { ...process.env, PACKAGE_LAB_DATA: join(dir(), 'data') } })
+  app = await _electron.launch({ args: zip ? [root, zip] : [root], env: { ...process.env, PACKAGE_LAB_DATA: join(dir(), 'data'), PACKAGE_LAB_CLI_DIR: cliDir() } })   // the command line goes to a temp folder: a test never touches the real one
   win = await app.firstWindow()
   win.on('pageerror', e => errors.push(e.message))
   win.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
@@ -211,6 +212,38 @@ async function checks() {
   await win.keyboard.press('Escape')
   await win.locator('#settings:not([open])').waitFor({ state: 'attached' })
   console.log('ui: settings ok')
+
+  // Settings › Command line (A2): the section is there; Install writes a wrapper into PACKAGE_LAB_CLI_DIR that runs; a package-lab of someone else's is
+  // left alone; Uninstall removes ours. The dialog after installing is answered by a stub (it is a native dialog).
+  await app.evaluate(({ dialog }) => { globalThis.shown = []; dialog.showMessageBox = async (_w, o) => { shown.push(o); return { response: 0 } } })
+  const cmd = join(cliDir(), process.platform === 'win32' ? 'package-lab.cmd' : 'package-lab'), cliState = () => win.locator('#cli-state').innerText()
+  await menu('Settings…'); await win.locator('#settings[open]').waitFor()
+  assert.ok(await win.getByRole('group', { name: 'Command line' }).isVisible(), 'command line: the section is in Settings')
+  assert.equal(await cliState(), 'Not installed.', 'command line: nothing installed yet')
+  assert.ok(await win.getByRole('button', { name: 'Install', exact: true }).isVisible() && await win.getByRole('button', { name: 'Uninstall' }).isHidden(), 'command line: Install shows, Uninstall does not')
+  assert.ok(await win.getByRole('checkbox', { name: 'Keep the command line pointing at this copy' }).isChecked(), 'command line: keeping it up to date is on by default')
+  mkdirSync(cliDir(), { recursive: true }); writeFileSync(cmd, 'someone else\'s\n')
+  await win.getByRole('button', { name: 'Install', exact: true }).click()
+  await win.waitForFunction(() => /didn’t install/.test(document.getElementById('set-status').textContent))   // the refusal, in the dialog's status line
+  assert.equal(readFileSync(cmd, 'utf8'), 'someone else\'s\n', 'command line: and left as it was')
+  rmSync(cmd)
+  await win.getByRole('button', { name: 'Install', exact: true }).click()
+  await win.waitForFunction(() => /runs this copy/.test(document.getElementById('cli-state').textContent))
+  assert.ok((await cliState()).startsWith('Installed at ') && (await cliState()).includes(cmd), 'command line: it says where it went')
+  assert.ok(await win.getByRole('button', { name: 'Uninstall' }).isVisible() && await win.getByRole('button', { name: 'Install', exact: true }).isHidden(), 'command line: Uninstall shows once installed')
+  const said = await app.evaluate(() => shown)
+  assert.ok(/package-lab doctor/.test(said[0].detail) && said[0].buttons.includes('Command Line Reference') && (process.platform !== 'darwin' || /completion zsh/.test(said[0].detail)), 'command line: the dialog after installing says what to try')
+  assert.match(readFileSync(cmd, 'utf8'), /Installed by Package Lab/, 'command line: the file has the marker')
+  const v = spawnSync(process.platform === 'win32' ? `"${cmd}"` : cmd, ['--version'], { encoding: 'utf8', shell: process.platform === 'win32' })
+  assert.match(v.stdout, /^\d+\.\d+\.\d+/, 'command line: the installed command runs the CLI inside this copy: ' + v.stdout + v.stderr)
+  await win.getByRole('checkbox', { name: 'Keep the command line pointing at this copy' }).uncheck()
+  assert.equal(await win.evaluate(() => lab.invoke('settings')).then(s => s.keepCli), false, 'command line: turning the checkbox off is kept')
+  await win.getByRole('checkbox', { name: 'Keep the command line pointing at this copy' }).check()
+  await win.getByRole('button', { name: 'Uninstall' }).click()
+  await win.waitForFunction(() => document.getElementById('cli-state').textContent === 'Not installed.')
+  assert.ok(!existsSync(cmd), 'command line: Uninstall removes it')
+  await win.keyboard.press('Escape'); await win.locator('#settings:not([open])').waitFor({ state: 'attached' })
+  console.log('ui: command line ok')
 
   // Record (E1.3): Record, click Next in the course, stop. The dialog keeps the one click; Discard keeps the macro as it was.
   await recordRound()

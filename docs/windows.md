@@ -31,7 +31,12 @@ as before, and `--install` is for the Mac only.
    **Run anyway**.
 3. Open a package with Open, or drop a `.zip` on the window.
 
-For the command line, set `PACKAGE_LAB_APP` to the full path of `Package Lab.exe`, then run
+For the command line, run `package-lab.cmd` beside `Package Lab.exe` (from PowerShell or Command Prompt, in that folder), or choose
+**Install** under **Command line** in Settings, which puts `package-lab` on your PATH. Unzip to a folder that will stay: a zip
+opened in Explorer runs from the Temp folder, and Settings refuses to install from there. After you unzip a newer version
+elsewhere, opening it points the command at the new copy (Settings can turn that off).
+
+From the source instead, set `PACKAGE_LAB_APP` to the full path of `Package Lab.exe`, then run
 `node bin/package-lab.js doctor` from the repository. `doctor` also looks in
 `%LOCALAPPDATA%\Programs\Package Lab\` and in this repository's `dist/`.
 

@@ -709,8 +709,28 @@ if (!lab.web) { lab.invoke('state').then(s => showWeb(s.web)).catch(() => {}); l
 $('open-settings').hidden = !lab.web; $('open-settings').onclick = () => openSettings()
 function openSettings() {
   if (lab.web) { showTheme(store.get('pl.theme')); setNote(''); return $('settings').showModal() }
-  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; $('set-network').checked = s.network; $('set-autostart').checked = s.autoStart; showTheme(s.theme); setNote(`Kept in ${s.path}`); $('settings').showModal() })
+  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; $('set-network').checked = s.network; $('set-autostart').checked = s.autoStart; showTheme(s.theme); setNote(`Kept in ${s.path}`); await cliShow(); $('settings').showModal() })
 }
+// Command line (A2, desktop only): whether `package-lab` is installed and which copy it runs; Install, Update and Uninstall do it in the main process.
+$('set-cli').hidden = !!lab.web
+const cliShow = async () => {
+  const c = await lab.invoke('cli-status')
+  $('cli-state').textContent = c.text; $('cli-keep').checked = c.keep
+  $('cli-install').hidden = c.state === 'this'; $('cli-install').textContent = c.state === 'other' ? 'Update' : 'Install'; $('cli-uninstall').hidden = c.state === 'none'
+}
+async function cliDo(name) {
+  const buttons = [$('cli-install'), $('cli-uninstall')]
+  try {
+    for (const b of buttons) b.disabled = true
+    setNote(''); const r = await lab.invoke(name)
+    await cliShow(); if (r?.cancelled) setNote('Cancelled: nothing was changed.')
+    else if (r?.reference) { $('settings').close(); openDoc('cli.md') }
+  } catch (e) { setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
+  finally { for (const b of buttons) b.disabled = false }
+}
+$('cli-install').onclick = () => cliDo($('cli-install').textContent === 'Update' ? 'cli-update' : 'cli-install')
+$('cli-uninstall').onclick = () => cliDo('cli-uninstall')
+$('cli-keep').onchange = () => act(() => lab.invoke('cli-keep', { keep: $('cli-keep').checked }))
 $('set-reset').onclick = () => { $('set-port').value = settingsDefault }
 // The two checkboxes apply at once, like the appearance. Turning network access on the first time asks first (main shows the warning); Cancel leaves it off.
 for (const [id, key] of [['set-network', 'network'], ['set-autostart', 'autoStart']]) $(id).onchange = async () => {

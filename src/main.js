@@ -11,11 +11,12 @@
 //   --no-window          no desktop window (with --serve: a server only)
 //   --show-runs          with --no-window: show the content windows anyway
 import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, Tray, Notification, clipboard, nativeImage, shell, systemPreferences, nativeTheme } from 'electron'
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync, accessSync, constants } from 'node:fs'
+import { spawn, execFile, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
-import { tmpdir } from 'node:os'
+import { shQuote, wrapper, wrapperInfo, sameApp, targets, isTemporary, temporaryMessage, launchAction, statusText, regQueryArgs, regAddArgs, parseRegQuery, pathWith, pathWithout, BROADCAST_PS } from './cli-install.js'
+import { tmpdir, homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { unzip } from './zip.js'
 import { dataOverride, PORTABLE_DIR, runnerEnv } from './platform.js'
@@ -933,7 +934,116 @@ const handlers = {
   'practice-folder': () => { handlers['practice-kit'](); return shell.openPath(practiceDir()) },
   'macro-from-run': ({ run }) => { const r = runs.get(+run); if (!r) throw new Error('Choose a run.'); return { events: macroFromTrace(r.trace), viewport: r.trace.window ?? null } },
 }
+Object.assign(handlers, {   // Settings › Command line (desktop only: web.js DESKTOP_ONLY)
+  'cli-status': () => cliStatus(),
+  'cli-install': () => cliInstall(), 'cli-update': () => cliInstall(),
+  'cli-uninstall': () => cliUninstall(),
+  'cli-keep': ({ keep }) => writeSettings(app.getPath('userData'), { keepCli: !!keep }),
+})
 for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (_e, arg) => fn(arg ?? {}))
+
+// ---- The command line, installed from Settings (src/cli-install.js) ----
+// A wrapper script runs the CLI inside this app: Mac in /usr/local/bin (an administrator prompt if the folder isn't the user's), else ~/.local/bin;
+// Windows in WindowsApps, else the app folder's own package-lab.cmd on the user PATH. Only a file with the marker line is ever replaced or removed.
+const cliWin = process.platform === 'win32', useReg = cliWin && !process.env.PACKAGE_LAB_CLI_DIR, cliExe = () => process.execPath, cliScript = () => join(app.getAppPath(), 'bin', 'package-lab.js')
+const readText = p => { try { return readFileSync(p, 'utf8') } catch { return null } }
+const writable = d => { try { accessSync(d, constants.W_OK); return true } catch { return false } }
+const winUserPath = () => { try { return parseRegQuery(execFileSync('reg', regQueryArgs, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })) } catch { return '' } }
+const winSetPath = value => { execFileSync('reg', regAddArgs(value), { windowsHide: true, stdio: 'ignore' }); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', BROADCAST_PS], { windowsHide: true, stdio: 'ignore', timeout: 20000 }) } catch { /* new windows read the registry anyway */ } }
+// The app folder on the user PATH whose package-lab.cmd is ours, or null.
+const winPathDir = () => winUserPath().split(';').filter(Boolean).find(d => { const t = readText(join(d, 'package-lab.cmd')); return t && wrapperInfo('win32', t) })
+
+// Where the command is now: state none, this (runs this copy) or other; foreign is a package-lab of someone else's at a place Package Lab would use (left alone).
+function cliStatus() {
+  const settings = readSettings(app.getPath('userData')), slots = targets(process.platform, process.env, app.getPath('home')).map(path => ({ path, text: readText(path) }))
+  const ours = slots.map(s => ({ ...s, info: s.text === null ? null : wrapperInfo(process.platform, s.text) })), hit = ours.find(s => s.info)
+  const foreign = ours.find(s => s.text !== null && !s.info)?.path ?? null, base = { foreign, keep: settings.keepCli, declined: settings.cliDeclined, version: app.getVersion(), temporary: isTemporary(process.platform, cliExe(), process.env) }
+  let found = hit && { path: hit.path, runs: hit.info.exe, viaPath: false }
+  if (!found && useReg) { const dir = winPathDir(); if (dir) found = { path: join(dir, 'package-lab.cmd'), runs: join(dir, 'Package Lab.exe'), viaPath: true } }
+  if (!found) return { ...base, state: 'none', text: statusText({ state: 'none', foreign }) }
+  const state = sameApp(process.platform, found.runs, cliExe()) ? 'this' : 'other', s = { state, path: found.path, runs: found.runs, runsExists: existsSync(found.runs), foreign }
+  return { ...base, ...s, viaPath: found.viaPath, needsAdmin: state === 'other' && process.platform === 'darwin' && !writable(dirname(found.path)), text: statusText(s) }
+}
+
+// Runs a shell line as administrator on the Mac (the system's password prompt). Rejects with cancelled: true if the user cancels it.
+const asAdmin = cmd => new Promise((ok, no) => execFile('osascript', ['-e', `do shell script "${cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}" with administrator privileges`], e => e ? no(Object.assign(e, { cancelled: /-128|User canceled/i.test(`${e.message}`) })) : ok()))
+// Writes the wrapper to dest: through a temp file and a rename where the folder is the user's, else (Mac) with install(1) as administrator.
+async function writeCommand(dest, text) {
+  const dir = dirname(dest)
+  let direct = true; try { mkdirSync(dir, { recursive: true }); accessSync(dir, constants.W_OK) } catch { direct = false }
+  if (direct) { writeFileSync(dest + '.tmp', text, { mode: 0o755 }); renameSync(dest + '.tmp', dest); return false }
+  if (cliWin) throw new Error(`Package Lab can’t write to ${dir}.`)
+  const tmp = mkdtempSync(join(tmpdir(), 'package-lab-cli-')), file = join(tmp, 'package-lab')
+  try { writeFileSync(file, text, { mode: 0o755 }); await asAdmin(`mkdir -p ${shQuote(dir)} && install -m 755 ${shQuote(file)} ${shQuote(dest)}`) } finally { rmSync(tmp, { recursive: true, force: true }) }
+  return true
+}
+const ownFolderCmd = () => { const t = readText(join(dirname(cliExe()), 'package-lab.cmd')); return !!t && !!wrapperInfo('win32', t) }
+
+// Install, or update to this copy. quiet: at launch (D8), so no dialog afterwards. Returns { path, ... } or { cancelled: true }.
+async function cliInstall({ quiet = false } = {}) {
+  if (isTemporary(process.platform, cliExe(), process.env)) throw new Error(temporaryMessage(process.platform))
+  const st = cliStatus(), places = targets(process.platform, process.env, app.getPath('home')), text = wrapper(process.platform, cliExe(), cliScript())
+  const free = places.find(p => readText(p) === null)
+  let dest = st.viaPath ? null : st.path ?? free ?? null, viaPath = false, admin = false
+  if (!dest && !useReg) throw new Error(`There is already a package-lab at ${st.foreign} that Package Lab didn’t install, so Package Lab leaves it alone. Remove it yourself, then install again.`)
+  try { if (dest) admin = await writeCommand(dest, text) }
+  catch (e) {
+    if (e.cancelled && !quiet && places[1] && dest === places[0]) {   // the Mac's password prompt was cancelled: offer the user's own folder
+      const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'Install the command in your own folder instead?', detail: `Without the administrator password, Package Lab can put it in ${dirname(places[1])}. You would then add that folder to your PATH yourself.`, buttons: ['Install There', 'Cancel'], defaultId: 0, cancelId: 1 })
+      if (response !== 0) return { cancelled: true }
+      dest = places[1]; admin = await writeCommand(dest, text)
+    } else if (e.cancelled) return { cancelled: true }
+    else if (useReg && !st.viaPath) dest = null   // WindowsApps wasn't writable (policy): the user PATH instead
+    else throw e
+  }
+  if (useReg && !dest) {   // the app folder's own package-lab.cmd, put on the user PATH in place of any other copy's
+    if (!ownFolderCmd()) throw new Error('Package Lab couldn’t write to WindowsApps, and this copy has no package-lab.cmd beside Package Lab.exe to put on the PATH. Use a copy from the downloaded zip.')
+    const old = winPathDir(), mine = dirname(cliExe())
+    winSetPath(pathWith(old ? pathWithout(winUserPath(), old) : winUserPath(), mine)); viaPath = true; dest = join(mine, 'package-lab.cmd')
+  }
+  writeSettings(app.getPath('userData'), { cliDeclined: '' })
+  const r = { path: dest, viaPath, admin, runs: cliExe(), replaced: st.state === 'other' ? st.runs : null, fallback: !viaPath && dest === places[1], reference: false }
+  if (!quiet) { r.reference = await cliInstalledDialog(r) }
+  return r
+}
+// After installing: where it went, what to try, and (Mac) completion. Resolves true when the user wants the command line reference.
+async function cliInstalledDialog(r) {
+  const mac = process.platform === 'darwin', where = r.viaPath ? `${dirname(r.path)} (the Package Lab folder), which is now on your PATH` : r.path
+  const detail = [`The package-lab command is at ${where}, and runs this copy of Package Lab.`,
+    r.viaPath ? 'Open a new PowerShell or Command Prompt window so it sees the changed PATH.' : 'Open a new terminal window (PowerShell on Windows).',
+    r.fallback ? `${dirname(r.path)} isn’t on your PATH yet. In zsh, add it with:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile\nthen open a new Terminal window. Package Lab doesn’t change your shell files.` : '',
+    'Try:\n  package-lab doctor', mac ? 'Tab completion for zsh:\n  package-lab completion zsh' : ''].filter(Boolean).join('\n\n')
+  const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'The command line is installed.', detail, buttons: ['OK', 'Command Line Reference'], defaultId: 0, cancelId: 0 })
+  return response === 1
+}
+// Removes the command: only a file with the marker (the Windows PATH entry too: the file in the app folder stays).
+async function cliUninstall() {
+  const places = targets(process.platform, process.env, app.getPath('home')).filter(p => { const t = readText(p); return t !== null && wrapperInfo(process.platform, t) })
+  for (const p of places) {
+    if (writable(dirname(p))) unlinkSync(p)
+    else if (process.platform === 'darwin') { try { await asAdmin(`rm -f ${shQuote(p)}`) } catch (e) { if (e.cancelled) return { cancelled: true }; throw e } }
+    else throw new Error(`Package Lab can’t remove ${p}.`)
+  }
+  if (useReg) { const dir = winPathDir(); if (dir) winSetPath(pathWithout(winUserPath(), dir)) }
+  return { removed: places }
+}
+// At launch (D8): a command that runs another copy follows this one, if Settings says so. On the Mac an update that needs the administrator password is asked about first.
+async function keepCommand() {
+  if (!app.isPackaged && !process.env.PACKAGE_LAB_CLI_DIR) return   // a source checkout's Electron never takes over the user's command
+  const st = cliStatus()
+  if (st.temporary) return
+  const act = launchAction(st), version = app.getVersion()
+  if (act === 'none') return
+  if (act === 'ask') {
+    const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'Point the package-lab command at this copy of Package Lab?', detail: `The command at ${st.path} runs another copy (${st.runs}). Updating it needs your administrator password.`, buttons: ['Update', 'Not Now'], defaultId: 0, cancelId: 1 })
+    if (response !== 0) return void writeSettings(app.getPath('userData'), { cliDeclined: version })
+  }
+  try {
+    const r = await cliInstall({ quiet: true })
+    if (r.cancelled) return void writeSettings(app.getPath('userData'), { cliDeclined: version })
+    new Notification({ title: 'Package Lab', body: `The package-lab command now runs this copy of Package Lab (${cliExe()}). It ran ${r.replaced}. You can turn this off in Settings.` }).show()
+  } catch (e) { console.error(e) }
+}
 
 const practiceDir = () => join(app.getPath('userData'), 'practice')
 
@@ -1157,7 +1267,7 @@ app.whenReady().then(async () => {
     await startWebInterface({ host: flagValue('host', '127.0.0.1'), port })
     console.log(`Package Lab web interface: ${web.url}`)
   }
-  if (WINDOW) { buildTray(); createWindow() }
+  if (WINDOW) { buildTray(); createWindow(); keepCommand() }
   else if (pendingOpen) { openPath(pendingOpen); pendingOpen = null }
   if (WINDOW && !SERVE && readSettings(app.getPath('userData')).autoStart) webStart()   // D5: a failure is a dialog (port in use), never silent
 })
