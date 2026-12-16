@@ -49,6 +49,7 @@ jobs:
           $o
           if ($o -notmatch '\d+\.\d+\.\d+' -or $o -notmatch 'CMDEXIT=0') { exit 1 }
           & "$dest\package-lab.cmd" analyze (Join-Path (Resolve-Path kit) '02-blank-page.zip') --strict; if ($LASTEXITCODE -ne 1) { "exit $LASTEXITCODE"; exit 1 }
+          exit 0   # the step would otherwise end with analyze's expected exit 1
       # WebKit set up from the packaged app, as a user would (W1), then a WebKit run. The data folder is a fresh one.
       - name: WebKit from the packaged app
         shell: pwsh
