@@ -27,7 +27,7 @@ import { normaliseOptions, cliCommand, VIEWPORTS, viewportName, optionsSummary }
 import { PRESETS, planVariants, runResult, summarise, experimentFindings } from '../src/experiments.js'
 import { diffLines, unified } from '../src/textdiff.js'
 import { markdown, slugOf, headings, searchDocs, keysFor } from '../src/ui/markdown.js'
-import { dataDir, appBinaries, executable, openCommand, installHint, dataOverride, PORTABLE_DIR, runnerEnv } from '../src/platform.js'
+import { dataDir, appBinaries, executable, openCommand, installHint, dataOverride, PORTABLE_DIR, runnerEnv, electronChoice, nodeEnv, cliDataDir } from '../src/platform.js'
 import icoWriter from '../scripts/ico.cjs'
 import { DOCS, GUIDE, MAX_IMAGE, inlineImages } from '../src/docs.js'
 import { comparePackages, compareFiles, compareManifests, compareBoots, compareFindings, compareBehaviour } from '../src/pkgdiff.js'
@@ -1764,6 +1764,19 @@ console.log('markdown: unit ok')
     assert.equal(dataOverride(pl, { PACKAGE_LAB_DATA: '/d' }, dir, true), '/d', `dataOverride: PACKAGE_LAB_DATA wins on ${pl}`)
     if (pl !== 'win32') assert.equal(dataOverride(pl, {}, dir, true), null, `dataOverride: ${pl} ignores the folder`)
   }
+  // A1: which Electron the command line starts (inside the app: that app), and the data folder it uses there.
+  assert.deepEqual(electronChoice({ PACKAGE_LAB_ELECTRON: '/e/electron' }, { electron: '1' }, '/app/PL', '/npm/electron', '/src'), ['/e/electron', ['/src']], 'electronChoice: PACKAGE_LAB_ELECTRON first, an electron binary gets the app folder')
+  assert.deepEqual(electronChoice({ PACKAGE_LAB_ELECTRON: 'C:\\P\\Package Lab.exe' }, {}, '', null, '/src'), ['C:\\P\\Package Lab.exe', []], 'electronChoice: any other program runs as it is')
+  assert.deepEqual(electronChoice({}, { electron: '1' }, '/app/PL', '/npm/electron', '/src'), ['/npm/electron', ['/src']], 'electronChoice: then the npm module')
+  assert.deepEqual(electronChoice({}, { electron: '1' }, '/app/PL', null, '/src'), ['/app/PL', []], 'electronChoice: then the app the CLI runs in')
+  assert.equal(electronChoice({}, { node: '24' }, '/usr/bin/node', null, '/src'), null, 'electronChoice: plain Node falls back to the installed-app lookup')
+  assert.deepEqual([nodeEnv({ A: '1' }, { electron: '1' }), nodeEnv({ A: '1' }, {})], [{ A: '1', ELECTRON_RUN_AS_NODE: '1' }, { A: '1' }], 'nodeEnv: only under Electron')
+  const roam = 'C:\\Users\\a\\AppData\\Roaming\\Package Lab', ev = { electron: '1' }
+  assert.equal(cliDataDir('win32', {}, 'C:\\Users\\a', ev, 'E:\\Lab', true), 'E:\\Lab\\Package Lab Data', 'cliDataDir: inside the app the portable folder is used')
+  assert.equal(cliDataDir('win32', {}, 'C:\\Users\\a', ev, 'E:\\Lab', false), roam, 'cliDataDir: without the folder, the default')
+  assert.equal(cliDataDir('win32', {}, 'C:\\Users\\a', {}, 'E:\\Lab', true), roam, 'cliDataDir: from the source the folder is ignored')
+  assert.equal(cliDataDir('win32', { PACKAGE_LAB_DATA: 'D:\\d' }, 'C:\\Users\\a', ev, 'E:\\Lab', true), 'D:\\d', 'cliDataDir: PACKAGE_LAB_DATA wins')
+  assert.equal(cliDataDir('darwin', {}, '/Users/a', ev, '/x/Contents/MacOS', true), '/Users/a/Library/Application Support/Package Lab', 'cliDataDir: the Mac has no portable folder')
   // E6.2: the ICO writer: a header for 4 images, the right offsets, PNG signatures there.
   {
     const png = n => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(n, 7)]), sizes = [16, 32, 48, 256], datas = sizes.map((s, i) => png(10 + i))
@@ -1793,6 +1806,14 @@ console.log('markdown: unit ok')
   }
   assert.ok(urlPath.test("const a = new URL(f('x', 1), import.meta.url).pathname") && macPath.test("join(h, 'Library', 'Application Support')") && macPath.test("join(h, 'Applications')") && macPath.test('see /Applications.'), 'portability lint: the patterns catch what they should')
   assert.deepEqual(lint, [], 'portability lint: ' + lint.join('; '))
+  // A1 lint: process.execPath is spawned as Node only with ELECTRON_RUN_AS_NODE: through nodeChild / nodeEnv or with runnerEnv (on that line or the next).
+  const spawnExec = /\bspawn(Sync)?\(\s*process\.execPath/, execLint = []
+  for (const dir of ['src', 'bin']) for (const f of readdirSync(join(top, dir), { recursive: true }).filter(f => /\.(c|m)?js$/.test(f) && !/vendor/.test(f))) {
+    const ls = readFileSync(join(top, dir, f), 'utf8').split('\n')
+    ls.forEach((l, i) => { if (spawnExec.test(l) && !/runnerEnv|nodeEnv/.test(l + (ls[i + 1] ?? ''))) execLint.push(`${dir}/${f}:${i + 1}`) })
+  }
+  assert.ok(spawnExec.test('spawn(process.execPath, [a])') && spawnExec.test('spawnSync( process.execPath, [a])'), 'execPath lint: the pattern catches both spawns')
+  assert.deepEqual(execLint, [], 'spawning process.execPath without nodeChild or runnerEnv: ' + execLint.join('; '))
   assert.deepEqual(runnerEnv({ Path: 'C:\\W', SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'C:\\L', SECRET: 'x', ELECTRON_RUN_AS_NODE: '0' }), { Path: 'C:\\W', SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'C:\\L', ELECTRON_RUN_AS_NODE: '1' }, 'runnerEnv: what Windows needs, nothing else, as Node')
   console.log('platform: unit ok')
 }
@@ -2020,6 +2041,14 @@ if (!process.argv.includes('--unit')) {
     const missing = JSON.parse(node(['batch', join(work, 'nope-folder'), '--json']).stdout)
     assert.equal(missing.rows[0].verdict, 'failed', 'batch: a path that is not there is a failed row')
     assert.equal(node(['batch', folder, '--jobs', '0']).status, 2, 'batch: --jobs needs 1 or more')
+    {   // A1: the CLI inside the app: this repo's Electron as plain Node runs batch --run, so its children get ELECTRON_RUN_AS_NODE too and both rows run.
+      const af = join(work, 'batch-app'); mkdirSync(af); cpSync(good, join(af, 'good.zip')); cpSync(blank, join(af, 'blank.zip'))
+      const ar = spawnSync(electron, [cli, 'batch', af, '--run', '--wait', '3', '--json'], { encoding: 'utf8', timeout: 300000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+      assert.equal(ar.status, 0, 'batch --run as Node in Electron: ' + ar.stderr)
+      const rows = JSON.parse(ar.stdout).rows
+      assert.deepEqual(rows.map(r => r.package).sort(), ['blank.zip', 'good.zip'], 'batch --run as Node in Electron: both rows')
+      assert.ok(rows.every(r => r.furthest), 'batch --run as Node in Electron: both ran: ' + JSON.stringify(rows.map(r => [r.package, r.verdict, r.furthest, r.note])))
+    }
     if (slow) {   // --run (P4.3): good and blank, two at a time. Each row takes its run's verdict and furthest milestone; the HTML carries the runs.
       const rf = join(work, 'batch-run'); mkdirSync(rf); cpSync(good, join(rf, 'good.zip')); cpSync(blank, join(rf, 'blank.zip'))
       const rr = node(['batch', rf, '--run', '--wait', '3', '--jobs', '2', '--json', '--out', join(work, 'batch-run.html')], { timeout: 300000 })

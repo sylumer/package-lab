@@ -40,8 +40,8 @@ For the command line, set `PACKAGE_LAB_APP` to the full path of `Package Lab.exe
 - **By default**, in `%APPDATA%\Package Lab`: saved runs, macros, settings and the web token.
 - **Fully portable**: make a folder named `Package Lab Data` next to `Package Lab.exe`. If it is there when the app
   starts, the app uses it for everything above, and nothing is left on the PC.
-- **`PACKAGE_LAB_DATA`** names a folder and wins over both. The command line doesn't look for the portable folder, so
-  set `PACKAGE_LAB_DATA` for it too if the two should share data.
+- **`PACKAGE_LAB_DATA`** names a folder and wins over both. The command line run from the app (through its
+  `Package Lab.exe`) uses the portable folder too, so the two share data; a command line run from the source doesn't.
 
 To move from one to the other, close Package Lab and copy the folder: from `%APPDATA%\Package Lab` into a new
 `Package Lab Data` next to the exe, or the other way round.

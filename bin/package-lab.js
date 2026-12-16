@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only. Copyright (C) 2026 Stephen Millard. Additional terms apply: see LINEAGE-AND-ATTRIBUTION.md.
 // package-lab: the command-line interface. Static analysis runs here in Node; runs, the desktop window and the web
 // interface start Electron (this repo's, or the installed Package Lab.app). See docs/cli.md.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, openSync, closeSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, mkdtempSync, rmSync, openSync, closeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { tmpdir, homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { dataDir as platformDataDir, appBinaries, executable, openCommand, installHint, runnerEnv } from '../src/platform.js'
+import { appBinaries, executable, openCommand, installHint, runnerEnv, electronChoice, nodeEnv, cliDataDir, PORTABLE_DIR } from '../src/platform.js'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { unzip } from '../src/zip.js'
 import { exportFixed, fixedName, FIX_IDS, FIXES } from '../src/fixes.js'
@@ -49,7 +49,13 @@ const installedApps = () => knownApps().filter(p => existsSync(p))   // doctor l
 // Off the Mac an unpacked build in dist/ is a fallback after the repo's Electron (isDist), so a stale build never wins.
 const isDist = p => p.startsWith(join(APP_DIR, 'dist'))
 const launchApps = () => (process.platform === 'darwin' ? knownApps().slice(0, (process.env.PACKAGE_LAB_APP ? 1 : 0) + 1) : knownApps()).filter(p => existsSync(p))
-const dataDir = () => process.env.PACKAGE_LAB_DATA ?? platformDataDir(process.platform, process.env, homedir())
+// Inside the app's program the data folder follows the app's rule, including the portable folder beside the exe (src/platform.js).
+const isDir = p => { try { return statSync(p).isDirectory() } catch { return false } }
+const exeDir = dirname(process.execPath)
+const dataDir = () => cliDataDir(process.platform, process.env, homedir(), process.versions, exeDir, isDir(join(exeDir, PORTABLE_DIR)))
+// This program as Node for a child: under Electron that needs ELECTRON_RUN_AS_NODE (the only way to spawn process.execPath; test/test.js lints it).
+const nodeChild = (args, opts = {}) => [process.execPath, args, { ...opts, env: nodeEnv(opts.env ?? process.env, process.versions) }]
+const npmElectron = () => { try { const bin = createRequire(import.meta.url)('electron'); return typeof bin === 'string' && existsSync(bin) ? bin : null } catch { return null /* not installed here */ } }
 
 const HELP = `Package Lab ${VERSION}: find out why an e-learning package (SCORM, cmi5, xAPI) doesn't work.
 
@@ -298,9 +304,8 @@ function detach(bin, args) {
 }
 function electron() {
   delete process.env.ELECTRON_RUN_AS_NODE   // inherited, it would start the Electron below as plain Node (this CLI may itself run that way)
-  const env = process.env.PACKAGE_LAB_ELECTRON
-  if (env) return /(^|[\\/])electron(\.exe)?$/i.test(env) ? [env, [APP_DIR]] : [env, []]
-  try { const bin = createRequire(import.meta.url)('electron'); if (typeof bin === 'string' && existsSync(bin)) return [bin, [APP_DIR]] } catch { /* not installed here */ }
+  const chosen = electronChoice(process.env, process.versions, process.execPath, npmElectron(), APP_DIR)   // inside the app: that app
+  if (chosen) return chosen
   const app = launchApps()[0]
   if (app) return [executable(process.platform, app), []]
   fail(`Electron isn’t installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)}`)
@@ -479,7 +484,7 @@ function printRows(rows, first = 'Variant', base = 'the default') {
 async function runBatch(results, { jobs, dir, wait, out, json }) {
   const limit = jobs > 1 ? 2 : 1, waitArgs = wait !== undefined ? ['--wait', wait] : [], cli = join(APP_DIR, 'bin', 'package-lab.js')
   const one = (path, file) => new Promise(done => {
-    const child = spawn(process.execPath, [cli, 'run', path, '--json', '--out', file, ...waitArgs], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(...nodeChild([cli, 'run', path, '--json', '--out', file, ...waitArgs], { stdio: ['ignore', 'pipe', 'pipe'] }))
     let stdout = '', stderr = '', stopped = false
     // A run that is still going after its wait plus a minute is killed: its row fails rather than the batch hanging.
     const limit = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, (Number.isFinite(+wait) ? +wait : 10) * 1000 + 60000)
@@ -555,7 +560,9 @@ const commands = {
     const major = +process.versions.node.split('.')[0]
     add('node', 'Node.js 20 or later', major >= 20, `Node ${process.versions.node}`)
     let app = null; try { app = electron()[0] } catch { /* shown below */ }
-    add('electron', 'Electron, to run packages', !!app, app ? `${app}` : `Not installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)} Checking packages still works.`)
+    const fromApp = !!process.versions.electron && !npmElectron()   // the app's own Electron as Node, with no repo behind it
+    const runningFrom = fromApp ? { kind: 'app', path: process.execPath } : { kind: 'source', path: APP_DIR }
+    add('electron', 'Electron, to run packages', !!app, app ? `${app}` : fromApp ? 'Not found. Checking packages still works.' : `Not installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)} Checking packages still works.`)
     let webkit = false, wkDetail
     try { const pw = await loadPlaywright(); webkit = existsSync(pw.webkit.executablePath()); wkDetail = webkit ? 'Playwright and its WebKit are installed.' : 'Playwright is installed but not WebKit: npx playwright install webkit' } catch (e) { wkDetail = e.message }
     add('webkit', 'Playwright and WebKit, for --browser webkit', webkit, wkDetail)
@@ -567,18 +574,19 @@ const commands = {
     // The installed desktop app is reported as the top-level `app`, not as a check: packages run without it, and the Concierge module reads checks[].
     const installed = installedApps()[0] ?? null, version = installed ? appVersion(installed) : null
     const appDetail = installed ? `${installed}${version ? `, version ${version}` : ''}` : `Not installed: ${installHint(process.platform)} Packages run from this repo’s Electron without it.`
-    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit },
+    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit }, runningFrom,
       profiles: PROFILE_NAMES, tools: PACKS.map(p => p.id), viewports: Object.keys(VIEWPORTS), presets: Object.keys(PRESETS), fixes: FIX_IDS.map(id => ({ id, label: FIXES[id].label })),
       app: installed ? { path: installed, version } : null }
     if (o.json) console.log(JSON.stringify(json, null, 1))
     else {
       console.log(paint('1', `Package Lab ${VERSION} · doctor`))
+      console.log(paint('2', `Running from ${fromApp ? `Package Lab at ${runningFrom.path}` : `the source at ${runningFrom.path}`}`))
       for (const c of checks) console.log(`${c.ok ? SEV.ok('ok   ') : SEV.warn('check')} ${c.label}${paint('2', ` · ${clean(c.detail)}`)}`)
       console.log(`${installed ? SEV.ok('ok   ') : paint('2', 'no   ')} Package Lab${process.platform === 'darwin' ? '.app' : ''}, the installed desktop app${paint('2', ` · ${clean(appDetail)}`)}`)
       // What to do next, from the checks that failed.
       const tips = []
-      if (!app) tips.push('Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
-      if (!webkit) tips.push('WebKit runs are optional: npm i -D playwright && npx playwright install webkit, in the package-lab folder.')
+      if (!app) tips.push(fromApp ? 'Packages can’t be run: this copy of Package Lab has no Electron to start. Reinstall the app.' : 'Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
+      if (!webkit) tips.push(fromApp ? 'WebKit runs are optional: WebKit runs need Playwright and WebKit; see the user guide, chapter 11.' : 'WebKit runs are optional: npm i -D playwright && npx playwright install webkit, in the package-lab folder.')
       if (!free) tips.push(`serve needs a free port: use serve --port with another number, or stop what is using ${port}.`)
       console.log(tips.length ? `\nTo do:\n${tips.map(t => `  · ${t}`).join('\n')}` : '\nReady: this Mac can check and run SCORM packages.')
     }
