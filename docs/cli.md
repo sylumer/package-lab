@@ -32,15 +32,20 @@
 
 ## Installing
 
-**From the app.** Open Package Lab's **Settings** and choose **Install** under **Command line**. It puts `package-lab` where your
-terminal finds it (Mac: `/usr/local/bin`, asking for your administrator password, or `~/.local/bin`; Windows: the
-`WindowsApps` folder, or the Package Lab folder added to your PATH) and runs the copy of Package Lab you installed it from.
-Package Lab has to be where it will stay: in Applications on the Mac, in a folder you unzipped to on Windows. If the command
-runs another copy, Package Lab points it at the copy you open (the Settings checkbox turns that off). The Windows zip also has
-`package-lab.cmd` beside `Package Lab.exe`, which runs from the unzipped folder with no install. `package-lab doctor` says
-which copy the command runs.
+**From the app.** Open Package Lab's **Settings** (⌘, on the Mac; Ctrl+, on Windows, in the **Package Lab** menu) and choose
+**Install** under **Command line**. It puts `package-lab` where your terminal finds it: on the Mac, `/usr/local/bin`
+(asking for your administrator password) or `~/.local/bin` if you decline; on Windows, `package-lab.cmd` in the
+`WindowsApps` folder, or the Package Lab folder added to your user PATH if WindowsApps isn't writable. The command runs the
+copy of Package Lab you installed it from. Package Lab has to be where it will stay: in Applications on the Mac, in a folder
+you unzipped to on Windows. It refuses to install from a temporary copy (one run from Downloads, or from a zip opened in
+Explorer) and says where to move it first. **Uninstall** removes only the command Package Lab made.
 
-**From the source.** In the repo:
+If the command runs another copy, Package Lab points it at the copy you open, at launch, when **Keep the command line
+pointing at this copy** is on (the default). The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`, which
+runs from the unzipped folder with no install. Open a new Terminal (PowerShell on Windows) after installing, then run
+`package-lab doctor`: it says which copy the command runs.
+
+**From the source (contributors).** In the repository, with Node.js 20 or later:
 
 ```bash
 npm install
@@ -53,7 +58,7 @@ npm link
 ```
 
 Without linking, use `node bin/package-lab.js`. Commands that run a package (`run`, `experiment`, `discover`, `drill`, `cycle`, `diff --run`, `batch --run`, `report --run`, `open`, `serve`)
-need Electron. That is either this repo's own (installed by `npm install`) or `/Applications/Package Lab.app`. `analyze`,
+need Electron. That is either this repo's own (installed by `npm install`) or the Package Lab app. `analyze`,
 `items` and plain `report` need only Node.
 
 ## Commands
@@ -919,6 +924,11 @@ Starts the [web interface](web.md) and prints its address with the access token.
 | `--show-runs` | Shows content windows on this Mac while they run (they're hidden otherwise) |
 | `--url` | Prints the address (from the saved token) and exits |
 | `--json` | With `--url`: prints `{ url }`. Without `--url` it is refused (status 2): a running server has no JSON output |
+
+When Package Lab is open, `serve` can't run: the app and `serve` would share one data folder. `serve` exits with status 1
+and says why. Either start the web interface from the app (**File › Web Interface › Start**, or the Package Lab icon in the
+menu bar or notification area), then run `serve --url` to print its address, or quit Package Lab and run `serve` again.
+The app can also start the web interface when it opens (Settings: **Start the web interface when Package Lab opens**).
 
 ## settings
 

@@ -4,10 +4,10 @@
 
 ## What you need
 
-A Mac or a Windows PC, and the Package Lab app. That is all for every chapter except two optional extras: the WebKit
-(Safari engine) steps in chapter 11 and the command line in chapter 14 need Package Lab's source code, and
-[chapter 14](14-working-at-scale.md#before-you-start-the-source-code) explains them. Nothing else needs installing,
-and no Terminal.
+A Mac or a Windows PC, and the Package Lab app. That is all for every chapter except two optional extras, both set up
+from the app: the WebKit (Safari engine) steps in chapter 11, which download about 300 MB, and the command line in
+[chapter 14](14-working-at-scale.md#before-you-start-the-command-line), which you install from Settings. Nothing else
+needs installing. Only the command line uses Terminal (on Windows, PowerShell).
 
 This guide uses Mac keys: on Windows, Ctrl replaces ⌘, Alt replaces ⌥ and Shift replaces ⇧, so ⌥⌘I is
 Ctrl+Alt+I. Where something works only on a Mac, the guide says so.

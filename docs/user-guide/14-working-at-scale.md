@@ -6,21 +6,63 @@ packages, repeat a diagnosis exactly, script it and keep the results. And how to
 The desktop app is the best place to explore one course. When you have twenty courses, or the same check to run every
 time a vendor sends an update, or a colleague who needs to repeat exactly what you did, the command line is better.
 
-## Before you start: the source code
+## Before you start: the command line
 
-Everything else in this guide works in the downloaded app. The command line and the web interface in this chapter, and
-the WebKit runs in [chapter 11](11-browsers-devices-and-lmss.md), don't: they need Package Lab's **source code**, the
-developer copy of Package Lab. It is a folder of files rather than an app, and it runs with
-[Node.js](https://nodejs.org). If you don't have the source, read this chapter for interest. The app does most of
-it: **Check a folder…** does the same as `batch`, and the analyses have buttons in the window. What only the command
-line can do: repeat a saved run exactly (`--options-from`), run under a profile of your own LMS (`--profile-file`),
-print a macro (`macro show`), hash file names in a report (`--redact-names`), and give results to scripts (`--json`,
-`--strict`). Each is marked *(command line)* where the guide mentions it.
+Everything else in this guide works in the app. The command line and the web interface in this chapter come with the
+app, and need no source code. The WebKit runs in [chapter 11](11-browsers-devices-and-lmss.md) need a one-off download
+of about 300 MB, which the app does for you ([Add WebKit](#add-webkit) below). If you don't want the command line, read
+this chapter for interest. The app does most of it: **Check a folder…** does the same as `batch`, and the analyses have
+buttons in the window. What only the command line can do: repeat a saved run exactly (`--options-from`), run under a
+profile of your own LMS (`--profile-file`), print a macro (`macro show`), hash file names in a report
+(`--redact-names`), and give results to scripts (`--json`, `--strict`). Each is marked *(command line)* where the guide
+mentions it.
 
-If you do have the source, set it up once. You need Node.js 20 or later: open **Terminal** (Applications › Utilities),
-type `node --version` and press Return. If it says “command not found”, install Node from its website first. Then type
-`cd` and a space, drag the source folder from Finder onto the Terminal window, and press Return. Now run these, one at
-a time:
+To install the command line, open Package Lab and choose **Settings…** (⌘, on the Mac, Ctrl+, on Windows, in the
+**Package Lab** menu). Under **Command line**, choose **Install**.
+
+- **On a Mac**, the command goes in `/usr/local/bin`. macOS asks for your administrator password. If you cancel, Package
+  Lab offers your own folder, `~/.local/bin`, and says how to add it to your PATH. Package Lab never changes your shell
+  files.
+- **On Windows**, the command, `package-lab.cmd`, goes in your WindowsApps folder, which is on every user's PATH. If
+  Windows won't allow that, Package Lab adds its own folder to your PATH instead.
+
+Then open a new Terminal window (PowerShell on Windows) and type:
+
+```bash
+package-lab doctor
+```
+
+It ends with a **To do** list of anything missing, or says that everything is ready.
+
+**Keep the command line pointing at this copy** is ticked by default. If the command runs another copy of Package Lab,
+for example an older one, Package Lab points it at the copy you have open, and says so.
+
+Keep Package Lab where it will stay: in Applications on the Mac, and in a folder you unzipped to on Windows. Package Lab
+won't install the command from a copy run from Downloads, or from a zip opened in Explorer. It says where to move it
+first.
+
+The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`. Run it from PowerShell or Command Prompt, in the
+unzipped folder, with no install.
+
+### Add WebKit
+
+Only for the WebKit runs in [chapter 11](11-browsers-devices-and-lmss.md). Choose **WebKit** for **Browser** under
+**Settings › Browser and device**. Package Lab explains what it needs and offers **Set up WebKit…**. That downloads
+Playwright and Safari's engine, about 300 MB, into Package Lab's data folder, and changes nothing else on the computer.
+**Settings › WebKit** shows what is installed and offers an update when a newer Package Lab needs one. **Remove** gets
+the space back.
+
+From the command line, `package-lab webkit install` does the same. `package-lab webkit update` and
+`package-lab webkit remove` look after it later.
+
+On Windows, Playwright's WebKit is not a browser anyone ships. Treat its results as a rough guide to Safari, not a test
+of Safari.
+
+### From the source code
+
+This is for contributors, who work from the repository rather than the app. You need Node.js 20 or later. On the Mac,
+open **Terminal** (Applications › Utilities), type `node --version` and press Return. On Windows, use PowerShell. Then,
+in the repository folder, run these, one at a time:
 
 ```bash
 npm install
@@ -31,24 +73,8 @@ npm link
 ```
 
 The first installs what Package Lab needs, which takes a minute or two. The second makes the `package-lab` command work
-in any folder. To check everything is in place:
-
-```bash
-package-lab doctor
-```
-
-It ends with a **To do** list of anything missing. On Windows, `docs/windows.md` in the source explains the same steps.
-
-### Add WebKit
-
-Only for the WebKit runs in [chapter 11](11-browsers-devices-and-lmss.md). In the source folder:
-
-```bash
-make webkit
-```
-
-That downloads Safari's engine. WebKit runs then work when you open Package Lab from the source, with
-`package-lab open`, not from the app in Applications.
+in any folder. `package-lab doctor` checks that everything is in place. In a repository, `make webkit` also installs
+WebKit. On Windows, `docs/windows.md` in the repository covers building and running Package Lab.
 
 ## The command line in five commands
 
@@ -212,6 +238,13 @@ package-lab run course.zip --profile-file our-lms.json --wait 20 --json | jq -e 
 
 ## The web interface: Package Lab from another device
 
+Start it in the app: choose **File › Web Interface › Start**, on the Mac or on Windows. **Copy Address** puts its address
+on the clipboard, for another device's browser, and **Open in Browser** opens it on this computer. Before another device
+can reach it, turn on **Allow other devices on this network** in **Settings…**. The Mac's menu bar, or Windows' notification
+area (beside the clock), shows an icon that is filled or coloured while the web interface is on.
+
+From the command line, the same web interface starts with:
+
 ```bash
 package-lab serve
 ```
@@ -225,6 +258,10 @@ the computer running `serve`. The differences that matter:
 - There's no **Check a folder…** (use `package-lab batch` on that computer), no **Record** button and no menu bar. Record
   macros with **Record clicks** in the Live view.
 - Settings, pins, answers and the macro are kept in that browser's page: reloading clears pins, answers and the macro.
+
+Package Lab and `serve` can't both be open. With the app open, `serve` says why it can't run and what to do: start the
+web interface from the app and run `package-lab serve --url` to print its address, or quit the app and run `serve`
+again.
 
 The [web interface guide](../web.md#using-it) lists every difference.
 

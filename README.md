@@ -43,9 +43,15 @@ From the [latest release](https://github.com/sylumer/package-lab/releases/latest
 There is no Intel Mac download; build it from source with `make mac-x64`. To see whether there's a newer version,
 choose **Help › Check for Updates…** in the app.
 
-### From source
+### The command line and the web interface
 
-You need macOS and [Node.js](https://nodejs.org) 20 or later.
+Neither needs the source. In the app, open **Settings…** (⌘,) and choose **Install** under **Command line** (on Windows,
+**Ctrl+,** and PowerShell). The web interface starts from **File › Web Interface › Start**. See the
+[command line reference](docs/cli.md#installing) and the [web interface guide](docs/web.md#starting-it).
+
+### From source (contributors)
+
+You need macOS and [Node.js](https://nodejs.org) 20 or later. On Windows, see [Windows notes](docs/windows.md).
 
 ```bash
 git clone https://github.com/sylumer/package-lab.git
@@ -79,10 +85,7 @@ From a source checkout, `make webkit` works too.
 
 ## Quick start
 
-```bash
-npm start
-```
-This opens the desktop app. Choose **Open package…**, read the findings, then **Launch**.
+Open the desktop app (from the source, `npm start`). Choose **Open package…**, read the findings, then **Launch**.
 
 ```bash
 package-lab analyze course.zip

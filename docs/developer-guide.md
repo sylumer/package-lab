@@ -57,6 +57,7 @@ src/
   launch.js             What every browser's run shares, in plain Node: serveRequest, launchPlan, the findings of a finished run, savedRun (P2.3)
   webkit-runner.js      WebKit runs through Playwright, in plain Node, not Electron (P2.3)
   webkit-setup.js       Download, verify, install, update and remove Playwright and WebKit in the data folder (W1)
+  cli-install.js        The command line installed from Settings (A2): the wrapper scripts, the locations, the temporary-copy check, the Windows user PATH helpers; pure, platform passed in
   host/                 Loaded inside the run window
     host.html, host.js  The test LMS page (host.js also runs in wrap.html)
     wrap.html           An empty LMS frame (for frame depth); may hold the API (a profile's apiWhere)

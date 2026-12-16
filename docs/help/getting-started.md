@@ -111,8 +111,8 @@ Package Lab never sends package content anywhere:
 - **The course window is blank and there are no findings.** Stop, so the run is analysed: the launch findings explain what didn't load.
 - **Too many caught errors, or the course is slow.** Turn off **Record caught errors** (under **Settings › Recording**).
 - **A course needs a sign-in or licence server.** Its requests show in **Network**. If they fail, that is a finding in itself: the package depends on a server.
-- **Electron couldn't be found.** Run `npm install` in the repo.
-- **WebKit says Playwright isn't installed.** See [Browser and device](run-settings.md#browser-and-device).
+- **Electron couldn't be found.** This happens only in a source checkout: run `npm install` in the repo.
+- **WebKit says Playwright and WebKit aren't set up yet.** Choose **Set up WebKit…** in the message, or see [Browser and device](run-settings.md#browser-and-device).
 
 ## On the command line
 

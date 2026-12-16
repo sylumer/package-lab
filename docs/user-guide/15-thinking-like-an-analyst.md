@@ -170,7 +170,7 @@ Some things an expert meets that this guide only touches:
   and how it treats `cmi.core.lesson_mode` and `credit`, are the LMS's business. Package Lab shows what each SCO
   sends; what the LMS's reports make of it, test in the LMS.
 - **Authoring tools.** The [authoring tool notes](../packs/README.md), one page per tool.
-- **The Windows build.** `docs/windows.md` in the source code covers building and running it.
+- **The Windows build.** `docs/windows.md` in the repository covers building and running it.
 
 ## Where to go from here
 

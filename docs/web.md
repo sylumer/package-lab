@@ -15,13 +15,25 @@ The web interface gives you the whole app: every view, comparisons and saved run
 
 ## Starting it
 
-In the app, choose **File › Web Interface › Start** (or **Start Web Interface** from the Package Lab icon in the menu bar
-or notification area). A **Web on** button appears in the toolbar: click it to copy the address. **File › Web Interface**
-then also has Stop, Copy Address, Open in Browser and **Reset Address…**, which makes a new address and signs every
-browser out.
+In the app, choose **File › Web Interface › Start**, on the Mac or on Windows. A **Web on** button appears in the toolbar:
+click it to copy the address. **File › Web Interface** then also has Stop, Copy Address, Open in Browser and
+**Reset Address…**, which makes a new address and signs every browser out. Reset asks first.
 
-**Settings** (⌘,) has the port, **Allow other devices on this network** (off: only this computer can use it) and **Start
-the web interface when Package Lab opens**. If the port is in use, Package Lab says so and opens Settings.
+**Settings…** (⌘, on the Mac, Ctrl+, on Windows, in the **Package Lab** menu) has the port, **Allow other devices on this
+network** (off: only this computer can use it) and **Start the web interface when Package Lab opens** (off by default).
+Changing the port or network access while the web interface is running restarts it. If the port is in use, Package Lab
+says so and opens Settings.
+
+### The status icon
+
+The status icon shows whether the web interface is on. On Windows it is in the notification area, by the clock (it may
+be under the **^** arrow): the app icon in colour when on, dimmed grey when off. On the Mac it is in the menu bar: an
+outline when off, filled when on. Its tooltip gives the address while it is on. Its menu has **Open Package Lab**,
+**Start Web Interface** or **Stop Web Interface**, **Copy Address** (when on) and **Quit**.
+
+Closing the last window keeps Package Lab running while the web interface is on. On Windows it stays in the notification
+area, and a notice says so once. On the Mac it stays in the Dock. With the web interface off and no window open, Package
+Lab quits as it always did.
 
 From the command line:
 
@@ -29,8 +41,8 @@ From the command line:
 package-lab serve
 ```
 
-Package Lab and `serve` can't both be open: with the app open, `serve` says so and exits. Start the web interface from the
-app and run `package-lab serve --url` to print its address, or quit the app first.
+Package Lab and `serve` can't both be open. With the app open, `serve` says why and exits, and says what to do: start the
+web interface from the app and run `package-lab serve --url` to print its address, or quit the app and run `serve` again.
 
 This prints an address like `http://127.0.0.1:4880/?token=3f9c…`. Open it in a browser. It runs until you press Ctrl-C.
 
@@ -62,8 +74,8 @@ The address includes an access token. Opening it once sets a cookie (for a year)
 address, so you can bookmark the plain address afterwards. Without the cookie or token, every page answers "401" with
 instructions.
 
-The token is kept in `~/Library/Application Support/Package Lab/web-token`, so the address stays the same between
-starts.
+The token is kept in Package Lab's data folder, as the file `web-token`: `~/Library/Application Support/Package Lab` on the
+Mac, `%APPDATA%\Package Lab` on Windows. The address stays the same between starts.
 
 ```bash
 package-lab serve --url
@@ -81,12 +93,14 @@ By default it listens on `127.0.0.1`, so only this Mac can reach it. Choose one 
    ssh -L 4880:127.0.0.1:4880 you@your-mac.local
    ```
    Then open `http://127.0.0.1:4880/?token=…` there. Remote Login must be on (System Settings › General › Sharing).
-2. **Your network.** Start it with:
-   ```bash
-   package-lab serve --host 0.0.0.0
-   ```
-   It prints an address with the Mac's network IP. Anyone on the network who has the address with its token can use
-   it. The connection is plain HTTP, so use this only on a network you trust.
+2. **Your network.** In the app, turn on **Allow other devices on this network** in **Settings…**, then start the web
+   interface. Anyone on the network who has the address with its token can use it. On the command line, start it with
+   `package-lab serve --host 0.0.0.0`, which prints an address with the Mac's network IP. The connection is plain HTTP,
+   so use this only on a network you trust.
+
+   The first time, the system firewall may ask whether to let Package Lab accept connections. macOS may ask about
+   incoming connections. Windows Defender Firewall shows an **Allow access** prompt. If you decline, other devices can't
+   connect, and you can change the answer in the firewall's settings.
 3. **Tailscale or a VPN.** Use `--host 0.0.0.0` (or the VPN address) and the Mac's address on that network.
 4. **Screen Sharing.** To use the desktop app itself from another Mac, use macOS Screen Sharing; nothing else is
    needed.
@@ -164,3 +178,5 @@ popup are shown in the popup, since input goes to the newest window of the run.
   `lsof -nP -iTCP:<port> -sTCP:LISTEN`, and update PORTS.md if you change it for good.
 - **"Lost the connection":** the server stopped or the network dropped; the page reconnects by itself when it's back.
 - **The live picture doesn't change:** the course may be static; it is only sent when it changes. Click something.
+- **Another device can't connect:** turn on **Allow other devices on this network** in Settings, and allow Package Lab
+  through the firewall when it asks. See [Reaching it from another device](#reaching-it-from-another-device).

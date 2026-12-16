@@ -3,6 +3,32 @@
 What changed in each edition of this guide, newest first. The guide describes **Package Lab 0.3.0**, with the fixes
 listed under edition 1.2. Where the app and the guide disagree, the app is right: please report it.
 
+## Edition 1.4 (16 December 2026)
+
+The command line, the web interface and WebKit no longer need Package Lab's source code. Each is set up from the app.
+
+**New**
+
+- The command line is installed from the app: **Settings › Command line › Install**, on the Mac and on Windows. The Mac
+  command goes in `/usr/local/bin` (with an administrator password) or `~/.local/bin`; on Windows it goes in
+  WindowsApps. The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`, which runs from the unzipped folder.
+  Chapter 14 starts there.
+- **Keep the command line pointing at this copy** (on by default) updates the command at launch when it runs another copy,
+  such as an older unzipped Windows version, and says so.
+- The web interface starts and stops from the app: **File › Web Interface**, and a status icon (in the menu bar on the
+  Mac, and the notification area on Windows). Settings has the port, **Allow other devices on this network** (off by
+  default) and **Start the web interface when Package Lab opens**.
+- WebKit is set up from the app: choose **Set up WebKit…** when WebKit is chosen, or use **Settings › WebKit**. It
+  downloads Playwright and WebKit, about 300 MB, into Package Lab's data folder. From the command line,
+  `package-lab webkit install`, `update` and `remove` do the same.
+
+**Changed**
+
+- Chapter 14 opens with installing the command line, not the source code. Setting up from the source is at the end of
+  chapter 14, for contributors. Chapters 1, 3, 11 and 15, and Appendices B and C, say what needs what.
+- Chapter 3 says that only the command line uses Terminal (PowerShell on Windows), and that nothing else needs installing.
+- Appendix C has the new messages for the command line, WebKit set-up and the web interface's firewall prompts.
+
 ## Edition 1.3 (25 November 2026)
 
 **New**

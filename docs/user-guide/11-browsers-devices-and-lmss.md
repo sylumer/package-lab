@@ -15,7 +15,7 @@ environment, and Package Lab can imitate each part of it.
 - **WebKit (Safari's engine)**: the engine of Safari, and of every browser on an iPhone and iPad. It needs Playwright
   and its WebKit, a download of about 300 MB that Package Lab keeps in its data folder. Choosing WebKit when it isn't
   set up explains this and offers **Set up WebKit…**; **Settings › WebKit** shows what is installed, updates it and
-  removes it (from a terminal: `package-lab webkit install`, `update` or `remove`). On Windows, Playwright's WebKit is
+  removes it (from the command line: `package-lab webkit install`, `update` or `remove`). On Windows, Playwright's WebKit is
   not a browser anyone ships, so treat it as a rough guide to Safari's behaviour, not a test of Safari.
 
 A WebKit run uses the same test LMS, files, changes, pins, answers, profile and storage setting. It records requests,
