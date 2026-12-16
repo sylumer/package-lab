@@ -27,7 +27,7 @@ port is in use, Package Lab says so and offers to open Settings.
 ### The status icon
 
 The status icon shows whether the web interface is on. On Windows it is in the notification area, by the clock (it may
-be under the **^** arrow): the app icon in colour when on, dimmed grey when off. On the Mac it is in the menu bar: an
+be under the **^** arrow): the app icon in colour when on, in grey when off. On the Mac it is in the menu bar: an
 outline when off, filled when on. Its tooltip gives the address while it is on. Its menu has **Open Package Lab**,
 **Start Web Interface** or **Stop Web Interface**, **Copy Address** (when on) and **Quit**.
 
