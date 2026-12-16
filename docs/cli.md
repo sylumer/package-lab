@@ -32,7 +32,15 @@
 
 ## Installing
 
-In the repo:
+**From the app.** Open Package Lab's **Settings** and choose **Install** under **Command line**. It puts `package-lab` where your
+terminal finds it (Mac: `/usr/local/bin`, asking for your administrator password, or `~/.local/bin`; Windows: the
+`WindowsApps` folder, or the Package Lab folder added to your PATH) and runs the copy of Package Lab you installed it from.
+Package Lab has to be where it will stay: in Applications on the Mac, in a folder you unzipped to on Windows. If the command
+runs another copy, Package Lab points it at the copy you open (the Settings checkbox turns that off). The Windows zip also has
+`package-lab.cmd` beside `Package Lab.exe`, which runs from the unzipped folder with no install. `package-lab doctor` says
+which copy the command runs.
+
+**From the source.** In the repo:
 
 ```bash
 npm install
@@ -872,11 +880,12 @@ itself fails. The checks:
   "capabilities": { "analyze": true, "run": true, "webkit": false },
   "profiles": ["generic", "moodle", "…"], "tools": ["xyleme", "…"], "viewports": ["iphone", "ipad", "android-phone"],
   "presets": ["standard", "api", "…"], "fixes": [{ "id": "manifest-case", "label": "Rename the manifest to imsmanifest.xml" }, "…"],
-  "app": { "path": "/Applications/Package Lab.app", "version": "0.3.0" }
+  "app": { "path": "/Applications/Package Lab.app", "version": "0.3.0" },
+  "command": { "path": "/usr/local/bin/package-lab", "runs": "/Applications/Package Lab.app/Contents/MacOS/Package Lab", "exists": true, "thisCopy": true }
 }
 ```
 
-`ok` is true when every check passes. `app` is `null` when Package Lab.app isn't in `/Applications` or `~/Applications`, else `{ path, version }` (the version from its `Info.plist`). `capabilities.run` needs Electron; `capabilities.webkit` needs Playwright and its WebKit (a WebKit run uses no Electron). The lists are the names `--profile`, `--tool`, `--viewport`, `experiment --preset` and
+`command` is the first `package-lab` on the PATH (`null` if there is none): `runs` is the program an installed wrapper starts, `exists` says whether what it runs is there, and `thisCopy` is true when doctor itself is running from that copy. Like `app`, it isn't a check. `ok` is true when every check passes. `app` is `null` when Package Lab.app isn't in `/Applications` or `~/Applications`, else `{ path, version }` (the version from its `Info.plist`). `capabilities.run` needs Electron; `capabilities.webkit` needs Playwright and its WebKit (a WebKit run uses no Electron). The lists are the names `--profile`, `--tool`, `--viewport`, `experiment --preset` and
 `fix --only` accept. The installed app is shown too, but it isn't a check: a Mac that runs packages from this repo's Electron is fine without it. `doctor` ends with a **To do** list (or *Ready*) for the checks that failed.
 
 ## open

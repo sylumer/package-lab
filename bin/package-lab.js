@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { appBinaries, executable, openCommand, installHint, runnerEnv, electronChoice, nodeEnv, cliDataDir, PORTABLE_DIR } from '../src/platform.js'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { unzip } from '../src/zip.js'
+import { wrapperInfo, findOnPath, sameApp } from '../src/cli-install.js'
 import { exportFixed, fixedName, FIX_IDS, FIXES } from '../src/fixes.js'
 import { analyze } from '../src/analyze.js'
 import { bootGraph } from '../src/bootpath.js'
@@ -574,7 +575,12 @@ const commands = {
     // The installed desktop app is reported as the top-level `app`, not as a check: packages run without it, and the Concierge module reads checks[].
     const installed = installedApps()[0] ?? null, version = installed ? appVersion(installed) : null
     const appDetail = installed ? `${installed}${version ? `, version ${version}` : ''}` : `Not installed: ${installHint(process.platform)} Packages run from this repo’s Electron without it.`
-    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit }, runningFrom,
+    // The package-lab command on the PATH (A2) is reported at the top level too, not as a check: a source checkout runs fine without it. Ours (Installed by
+    // Package Lab) says which copy it runs; any other (npm link) only has to point at something that exists.
+    const onPath = findOnPath(process.platform, process.env, existsSync), wrapperText = onPath && (() => { try { return readFileSync(onPath, 'utf8') } catch { return null } })(), info = wrapperText && wrapperInfo(process.platform, wrapperText)
+    const runs = info ? (info.relative ? dirname(onPath) : info.exe) : null, runsExists = info ? existsSync(info.relative ? join(dirname(onPath), 'Package Lab.exe') : info.exe) : !!onPath   // a link that points nowhere isn't found at all (existsSync follows it)
+    const command = onPath ? { path: onPath, runs, exists: runsExists, thisCopy: fromApp && sameApp(process.platform, info?.relative ? join(runs, 'Package Lab.exe') : runs, process.execPath) } : null
+    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit }, runningFrom, command,
       profiles: PROFILE_NAMES, tools: PACKS.map(p => p.id), viewports: Object.keys(VIEWPORTS), presets: Object.keys(PRESETS), fixes: FIX_IDS.map(id => ({ id, label: FIXES[id].label })),
       app: installed ? { path: installed, version } : null }
     if (o.json) console.log(JSON.stringify(json, null, 1))
@@ -583,10 +589,13 @@ const commands = {
       console.log(paint('2', `Running from ${fromApp ? `Package Lab at ${runningFrom.path}` : `the source at ${runningFrom.path}`}`))
       for (const c of checks) console.log(`${c.ok ? SEV.ok('ok   ') : SEV.warn('check')} ${c.label}${paint('2', ` · ${clean(c.detail)}`)}`)
       console.log(`${installed ? SEV.ok('ok   ') : paint('2', 'no   ')} Package Lab${process.platform === 'darwin' ? '.app' : ''}, the installed desktop app${paint('2', ` · ${clean(appDetail)}`)}`)
+      console.log(`${command?.exists ? SEV.ok('ok   ') : paint('2', 'no   ')} package-lab on the PATH${paint('2', ` · ${clean(!command ? 'Not found.' : !command.exists ? `${command.path} points at ${command.runs ?? 'something'} that is missing.` : `${command.path}${fromApp ? command.thisCopy ? ', runs this copy' : ', runs another copy' : ''}`)}`)}`)
       // What to do next, from the checks that failed.
       const tips = []
       if (!app) tips.push(fromApp ? 'Packages can’t be run: this copy of Package Lab has no Electron to start. Reinstall the app.' : 'Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
       if (!webkit) tips.push(fromApp ? 'WebKit runs are optional: WebKit runs need Playwright and WebKit; see the user guide, chapter 11.' : 'WebKit runs are optional: npm i -D playwright && npx playwright install webkit, in the package-lab folder.')
+      if (!command && fromApp) tips.push('The package-lab command isn’t on your PATH: install it from Package Lab’s Settings, under Command line.')
+      if (command && !command.exists) tips.push('The package-lab command points at a copy of Package Lab that is gone: open Package Lab and update it in Settings, under Command line.')
       if (!free) tips.push(`serve needs a free port: use serve --port with another number, or stop what is using ${port}.`)
       console.log(tips.length ? `\nTo do:\n${tips.map(t => `  · ${t}`).join('\n')}` : '\nReady: this Mac can check and run SCORM packages.')
     }

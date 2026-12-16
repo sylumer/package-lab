@@ -1,6 +1,6 @@
 # The command line inside the packaged Windows app (local/app-cli-web-plan.md, spike S2 and later checks): builds the
-# portable app on the runner's own architecture, puts package-lab.cmd beside Package Lab.exe and runs it from PowerShell
-# and cmd, checking output and exit status.
+# portable app on the runner's own architecture (the build puts package-lab.cmd beside Package Lab.exe) and runs that
+# command from PowerShell and cmd, checking output and exit status.
 name: Packaged CLI
 
 on:
@@ -33,11 +33,6 @@ jobs:
         run: node scripts/package.js --platform win32 --arch ${{ matrix.arch }}
       - name: Practice kit
         run: node -e "import('./src/practice.js').then(m => m.buildKit('kit'))"
-      - name: Add package-lab.cmd if the build has none
-        shell: pwsh
-        run: |
-          $app = "dist/Package Lab-win32-${{ matrix.arch }}"
-          if (-not (Test-Path "$app/package-lab.cmd")) { Copy-Item test/windows/package-lab.cmd $app }
       - name: Run the command line
         shell: pwsh
         run: |
