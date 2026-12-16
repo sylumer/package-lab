@@ -1,4 +1,4 @@
-# The command line inside the packaged Windows app (local/app-cli-web-plan.md, spike S2 and later checks): builds the
+# The command line inside the packaged Windows app: builds the
 # portable app on the runner's own architecture (the build puts package-lab.cmd beside Package Lab.exe) and runs that
 # command from PowerShell and cmd, checking output and exit status.
 name: Packaged CLI
@@ -6,7 +6,7 @@ name: Packaged CLI
 on:
   workflow_dispatch:
   push:
-    branches: [app-cli-web]
+    branches: [main]
 
 permissions:
   contents: read

@@ -5,7 +5,7 @@ name: Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main, app-cli-web]   # app-cli-web: temporary, remove before merging into main
+    branches: [main]
 
 permissions:
   contents: read
