@@ -71,6 +71,7 @@ need Electron. That is either this repo's own (installed by `npm install`) or `/
 | `diff <a.zip> <b.zip>` | What changed between two packages: files with text diffs, manifest, loading path and findings; with `--run`, how far each got |
 | `batch <folder \| zips…>` | Checks every package in a folder (or the zips named): one row each, with its verdict. `--run` runs each one too. [Details](#batch) |
 | `doctor` | Checks this Mac can run Package Lab (Node, Electron, Playwright and WebKit, the data folder, the web interface port in [Settings](#settings), the installed app) and lists the names the options accept. Says what to do next |
+| `webkit [install \| update \| remove]` | Shows, or sets up, updates or removes, what WebKit runs need: Playwright and its WebKit, in the data folder. [Details](#webkit) |
 | `report <package.zip \| run.json>` | Writes an HTML report of the package, of a run (`--run`), or of a saved run. Each `file:line` in a finding's evidence links to a read-only excerpt (±20 lines) of that file, from the package or the saved run's sources |
 | `open [package.zip]` | Opens the desktop app, optionally with a package |
 | `serve` | Starts the [web interface](web.md) |
@@ -337,8 +338,12 @@ node -e "import('./src/instrument.js').then(m => { const t = JSON.parse(require(
 
 `--browser webkit` runs the content in Safari's engine through Playwright, in a Node process of the CLI (not Electron),
 with the same test LMS, package files, changed files, pins, answers, profile and storage setting. It is an optional
-extra: install it with `npm i -D playwright && npx playwright install webkit` in the Package Lab folder. Without it the
-command exits with status 2 and says so.
+extra, not bundled (about 300 MB): `package-lab webkit install` downloads Playwright (the version this Package Lab pins,
+checked against its published checksum) and its WebKit into the data folder, where the app and the command line both
+find them. A source checkout that has Playwright in `node_modules` (`make webkit`) uses that instead. Without either the
+command exits with status 2 and says so. `package-lab webkit` shows what is installed, `webkit update` fetches the
+version a newer Package Lab pins, and `webkit remove` gets the space back; `--json` prints the status
+(`installed`, `pinned`, `update`, `folder`). The same set-up is in the desktop app and web interface (Settings › WebKit).
 
 ```bash
 package-lab run course.zip --browser webkit --viewport iphone --out ios.json
@@ -866,7 +871,7 @@ itself fails. The checks:
 |---|---|
 | `node` | Node.js is 20 or later |
 | `electron` | Electron is installed in this repo, or Package Lab.app is installed: packages can be run |
-| `webkit` | Playwright is installed with its WebKit: `--browser webkit` works |
+| `webkit` | Playwright is installed with its WebKit, from the data folder (`package-lab webkit install`) or `node_modules`: `--browser webkit` works |
 | `data` | Package Lab's data folder (`PACKAGE_LAB_DATA`, or the default) exists |
 | `port` | The port (the one in Settings, 4880 unless changed, or `--port`, a whole number from 1 to 65535: anything else is an error, status 2) is free for `serve`, both on this Mac only (127.0.0.1) and on every address (0.0.0.0) |
 | *(not a check)* | The installed app is reported as the top-level `app`, not in `checks`, so `checks` lists only what runs need. The text output shows it on its own line |
@@ -1061,7 +1066,7 @@ Input goes to the newest open window of the run: a popup the content opened, or 
 | `PACKAGE_LAB_APP` | A copy of the desktop app (the `.app` on a Mac, `Package Lab.exe` on Windows), for portable copies. `open` starts it in place of the installed app. `run` and `serve` use it only when this repo's Electron isn't installed. `doctor` reports it as the installed app |
 | `PACKAGE_LAB_DATA` | Moves Package Lab's data folder (saved runs, web token, reference sign-ins, settings) for `serve`, `open` and `settings`. Default `~/Library/Application Support/Package Lab` on a Mac, `%APPDATA%\Package Lab` on Windows, and `$XDG_CONFIG_HOME/Package Lab` (or `~/.config/Package Lab`) on Linux |
 | `NO_COLOR` | Plain text output |
-| `PACKAGE_LAB_NO_PLAYWRIGHT` | `1` makes Playwright fail to load, as it does where it isn't installed, so `--browser webkit` refuses with its how-to-install message. For Package Lab's own tests |
+| `PACKAGE_LAB_NO_PLAYWRIGHT` | `1` makes Playwright fail to load, as it does where it isn't set up, so `--browser webkit` refuses with its set-up message. For Package Lab's own tests |
 | `PACKAGE_LAB_FORCE_TRACE` | `1` traces every package run, as `--trace` does. For Package Lab's own tests |
 
 ## Examples

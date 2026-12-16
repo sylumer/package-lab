@@ -79,6 +79,7 @@ export const COMMANDS = [
   { name: 'open', summary: 'Open the desktop app, optionally with a package', pos: 'zip', flags: ['json'] },
   { name: 'serve', summary: 'Start the web interface', flags: ['port', 'host', 'window', 'show-runs', 'url', 'json'] },
   { name: 'settings', summary: 'Show or change the settings (the web interface port)', pos: 'settings', flags: ['json'] },
+  { name: 'webkit', summary: 'Set up, update or remove what WebKit runs need', pos: 'webkit', flags: ['json'] },
   { name: 'completion', summary: 'Print a shell completion script (zsh)', pos: 'shell', flags: ['json'] },
   { name: 'help', summary: 'Show the help', flags: ['json'] },
   { name: 'version', summary: 'Show the version', flags: ['json'] },
@@ -94,6 +95,7 @@ const POS = {
   macro: ['1:subcommand:(show)', '2:macro file:_files -g "*.json"'],
   shell: ['1:shell:(zsh)'],
   settings: ['1:setting:(port)'],
+  webkit: ['1:action:(install update remove)'],
 }
 // The zsh script keeps descriptions simple: no brackets or quotes inside the _arguments specs.
 const clean = s => String(s).replace(/[[\]'\\]/g, '')

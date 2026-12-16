@@ -708,6 +708,7 @@ const showWeb = w => { $('web-on').hidden = !w; $('web-on').title = w?.url ?? ''
 if (!lab.web) { lab.invoke('state').then(s => showWeb(s.web)).catch(() => {}); lab.on('web', showWeb); $('web-on').onclick = () => act(async () => { await lab.invoke('web-copy'); say('Copied the web interface’s address.') }) }
 $('open-settings').hidden = !lab.web; $('open-settings').onclick = () => openSettings()
 function openSettings() {
+  wkRefresh()
   if (lab.web) { showTheme(store.get('pl.theme')); setNote(''); return $('settings').showModal() }
   act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; $('set-network').checked = s.network; $('set-autostart').checked = s.autoStart; showTheme(s.theme); setNote(`Kept in ${s.path}`); await cliShow(); $('settings').showModal() })
 }
@@ -745,6 +746,32 @@ $('set-save').onclick = async () => {
     $('settings').close(); say(`Saved: the web interface will use port ${settings.port}.`)
   } catch (e) { setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
 }
+// WebKit (W1): Playwright and WebKit aren't bundled. Choosing Browser › WebKit explains them and offers the set-up; Settings has the status,
+// Set up / Update and Remove. The download goes into the data folder on the Mac running Package Lab (the web interface too: it takes nothing from the page).
+const wk = { s: null, busy: false }
+const wkSay = t => { $('wk-progress').textContent = $('wk-s-progress').textContent = t }
+const wkRender = () => {
+  const s = wk.s; if (!s) return
+  $('wk-need').hidden = s.installed || $('browser').value !== 'webkit'
+  $('wk-explain').textContent = s.explain; $('wk-setup').disabled = $('wk-s-setup').disabled = $('wk-s-remove').disabled = wk.busy
+  $('wk-status').textContent = wk.busy ? 'Setting up…' : !s.installed ? 'Not set up.' : s.update ? `Set up (Playwright ${s.installed}). An update is available: ${s.pinned}.` : `Set up (Playwright ${s.installed}).`
+  $('wk-detail').textContent = s.installed ? `Kept in ${s.folder}. Remove gets the space back.` : s.explain
+  $('wk-s-setup').textContent = s.update ? 'Update WebKit…' : s.installed ? 'Set up again…' : 'Set up WebKit…'
+  $('wk-s-remove').hidden = !s.installed
+}
+const wkRefresh = () => lab.invoke('webkit-status').then(s => { wk.s = s; wkRender() }).catch(() => {})
+const wkDo = (name, ask) => {
+  if (wk.busy || (ask && !confirm(ask))) return
+  wk.busy = true; wkSay(''); wkRender()
+  lab.invoke(name).then(s => { wk.s = s; wkSay(''); say(name === 'webkit-remove' ? 'WebKit removed.' : 'WebKit is set up.') },
+    e => { const m = e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); wkSay(m); say(m) }).finally(() => { wk.busy = false; wkRender() })
+}
+const wkSetup = () => wkDo('webkit-install', `Download about ${wk.s?.size ?? '300 MB'} of Playwright and WebKit into Package Lab’s data folder?`)
+lab.on?.('webkit-progress', t => wkSay(String(t).slice(0, 120)))
+$('wk-setup').onclick = $('wk-s-setup').onclick = wkSetup
+$('wk-s-remove').onclick = () => wkDo('webkit-remove', 'Remove Playwright and WebKit from Package Lab’s data folder? You can set them up again later.')
+$('browser').addEventListener('change', wkRender)
+wkRefresh()
 lab.on?.('menu', ({ action, name }) => { if (action === 'docs') openDoc(name ?? docs.cur ?? 'README.md'); else if (action === 'settings') openSettings(); else if (action === 'inspector') toggleInspector(); else if (action === 'launch' || action === 'stop') { if ((action === 'stop') === !!st.running && !runBtn.disabled) runBtn.click() } else { const b = $(action); if (b && !b.disabled) b.click() } })
 try {
   const m = JSON.parse(store.get('pl.inspector')), doc = JSON.parse(store.get('pl.docs'))?.doc, seg = SEGS.includes(m?.seg) ? m.seg : 'settings'

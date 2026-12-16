@@ -19,6 +19,10 @@ import { staticFindings, runFindings, launchFindings } from '../src/rules.js'
 import { bootGraph, resolveRef } from '../src/bootpath.js'
 import { renderReport, verdict, runVerdict, timelineHtml, experimentHtml } from '../src/report.js'
 import { COMMANDS, zshCompletion } from '../src/completion.js'
+import * as wksetup from '../src/webkit-setup.js'
+import { loadPlaywright } from '../src/webkit-runner.js'
+import { gzipSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
 import { DEFAULT_PORT, validPort, validTheme, readSettings, writeSettings } from '../src/settings.js'
 import { token, resetToken } from '../src/web.js'
 import { OPEN, CHECK, RUN, EXPERIMENT, FIX, BATCH, WEB } from '../scripts/alfred-scripts.js'
@@ -1624,6 +1628,69 @@ console.log('redact: unit ok')
   assert.ok(!renderReport({ title: 'x', findings: [], redact: { package: 'pkg.zip' }, extra: experimentHtml([]) }).includes('Variants'), 'experiment report: a redacted report never shows extra HTML')
 }
 console.log('completion and experiment report: unit ok')
+
+// W1: WebKit set-up. The tar reader's safety, the integrity check, status and remove on a data folder, and where Playwright is loaded from.
+{
+  const tar = (...entries) => Buffer.concat([...entries.flatMap(([name, body = '', type = '0', extra = {}]) => {
+    const h = Buffer.alloc(512), b = Buffer.from(body)
+    h.write(name, 0); h.write('0000644\0', 100); h.write(b.length.toString(8).padStart(11, '0') + ' ', 124); h.write(type, 156)
+    if (extra.prefix) { h.write('ustar\0', 257); h.write(extra.prefix, 345) }
+    return [h, b, Buffer.alloc((512 - b.length % 512) % 512)]
+  }), Buffer.alloc(1024)])
+  const ok = wksetup.untar(tar(['package/', '', '5'], ['package/package.json', '{"version":"1"}'], ['package/lib/a.js', 'x'.repeat(600)]))
+  assert.deepEqual([...ok.keys()], ['package.json', 'lib/a.js'], 'untar: the leading folder is dropped, folders skipped')
+  assert.equal(ok.get('lib/a.js').length, 600, 'untar: a body over one block')
+  assert.deepEqual([...wksetup.untar(tar(['PaxHeader', '28 path=package/very/long.js\n', 'x'], ['package/short', 'hi'])).keys()], ['very/long.js'], 'untar: a pax path is used')
+  assert.deepEqual([...wksetup.untar(tar(['name.js', 'x', '0', { prefix: 'package/deep' }])).keys()], ['deep/name.js'], 'untar: the ustar prefix is joined')
+  for (const [name, type, why] of [['/etc/passwd', '0', 'absolute'], ['package/../../x', '0', '..'], ['package/a/../../x', '0', '.. in the middle'], ['C:/x', '0', 'drive'], ['package\\x', '0', 'backslash'],
+    ['other/x', '0', 'outside package/'], ['package/x', '2', 'symlink'], ['package/x', '1', 'hard link'], ['package/x', '3', 'device'], ['package/a\u0001b', '0', 'control character']])
+    assert.throws(() => wksetup.untar(tar([name, 'x', type])), /unsafe path|isn’t a plain file/, 'untar refuses ' + why)
+  assert.throws(() => wksetup.untar(tar(['package/x', 'abc']).subarray(0, 513)), /damaged/, 'untar: a cut-off archive')
+  const out = mkdtempSync(join(tmpdir(), 'pl-untar-'))
+  assert.throws(() => wksetup.unpack(gzipSync(tar(['package/../../escape', 'x'])), join(out, 'lib')), /unsafe path/, 'unpack: nothing is written for an unsafe archive')
+  assert.ok(!existsSync(join(out, 'escape')) && !existsSync(join(out, 'lib')), 'unpack: nothing was written')
+  wksetup.unpack(gzipSync(tar(['package/package.json', '{}'], ['package/lib/x.js', 'y'])), join(out, 'lib'))
+  assert.equal(readFileSync(join(out, 'lib', 'lib', 'x.js'), 'utf8'), 'y', 'unpack: files written under lib'); assert.ok(!existsSync(join(out, 'lib.new')), 'unpack: no leftover folder')
+  rmSync(out, { recursive: true, force: true })
+
+  // The pin comes from package-lock.json (scripts/webkit-pin.js writes src/webkit-pin.json; run npm run webkit-pin when they differ).
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8')).packages['node_modules/playwright-core']
+  assert.deepEqual(wksetup.PIN, { version: lock.version, tarball: lock.resolved, integrity: lock.integrity }, 'webkit pin: src/webkit-pin.json matches package-lock.json (npm run webkit-pin)')
+  assert.match(wksetup.PIN.integrity, /^sha512-/, 'webkit pin: sha512')
+
+  // Integrity: a download that doesn't match the pin is refused; one that does is returned.
+  const body = Buffer.from('not playwright'), res = b => ({ ok: true, status: 200, headers: new Map([['content-length', String(b.length)]]), body: (async function* () { yield b })() })
+  await assert.rejects(wksetup.download({ fetchFn: async () => res(body) }), /doesn’t match.*checksum/, 'download: a wrong hash is refused')
+  const seen = []
+  assert.deepEqual(await wksetup.download({ fetchFn: async () => res(body), pin: { ...wksetup.PIN, integrity: 'sha512-' + createHash('sha512').update(body).digest('base64') }, onProgress: t => seen.push(t) }), body, 'download: a matching hash is returned')
+  assert.ok(seen.at(-1)?.endsWith('100%'), 'download: progress is reported')
+  await assert.rejects(wksetup.download({ fetchFn: async () => ({ ok: false, status: 404 }) }), /404/, 'download: an HTTP error')
+
+  // Status and remove, on a data folder.
+  const data = mkdtempSync(join(tmpdir(), 'pl-wk-')), P = wksetup.paths(data)
+  assert.deepEqual([wksetup.status(data).installed, wksetup.status(data).update], [null, false], 'webkit status: not set up')
+  mkdirSync(P.lib, { recursive: true }); writeFileSync(join(P.lib, 'package.json'), '{}'); writeFileSync(P.record, JSON.stringify({ version: wksetup.PIN.version }))
+  assert.deepEqual([wksetup.status(data).installed, wksetup.status(data).update], [wksetup.PIN.version, false], 'webkit status: set up at the pinned version')
+  writeFileSync(P.record, JSON.stringify({ version: '0.0.1' }))
+  assert.deepEqual([wksetup.status(data).installed, wksetup.status(data).update], ['0.0.1', true], 'webkit status: an older version is an update')
+  rmSync(join(P.lib, 'package.json')); assert.equal(wksetup.status(data).installed, null, 'webkit status: a record without the library isn’t set up')
+  writeFileSync(P.record, 'not json'); assert.equal(wksetup.status(data).installed, null, 'webkit status: a damaged record isn’t set up')
+  assert.equal(wksetup.remove(data).installed, null); assert.ok(!existsSync(P.dir), 'webkit remove: the folder is gone'); wksetup.remove(data)   // and removing nothing is fine
+  assert.equal(wksetup.dataFolder({ PACKAGE_LAB_DATA: '/x' }), '/x', 'webkit: the data folder follows PACKAGE_LAB_DATA')
+
+  // Where Playwright is loaded from: node_modules first, then the data folder (with its browsers), else the set-up message.
+  const missing = () => Promise.reject(Object.assign(new Error("Cannot find package 'playwright' imported from /x"), { code: 'ERR_MODULE_NOT_FOUND' })), keep = process.env.PLAYWRIGHT_BROWSERS_PATH
+  const had = { webkit: 'from node_modules' }
+  assert.equal(await loadPlaywright({ local: async () => had, data }), had, 'loadPlaywright: node_modules wins')
+  await assert.rejects(loadPlaywright({ local: missing, data }), /aren’t set up yet.*package-lab webkit install/, 'loadPlaywright: nothing set up says how')
+  await assert.rejects(loadPlaywright({ local: () => Promise.reject(new Error('broken')), data }), /broken/, 'loadPlaywright: another failure is reported as it is')
+  mkdirSync(P.lib, { recursive: true }); writeFileSync(join(P.lib, 'package.json'), '{}'); writeFileSync(join(P.lib, 'index.mjs'), 'export const webkit = { stub: true }\n'); writeFileSync(P.record, JSON.stringify({ version: '1' }))
+  assert.deepEqual((await loadPlaywright({ local: missing, data })).webkit, { stub: true }, 'loadPlaywright: the data folder’s copy')
+  assert.equal(process.env.PLAYWRIGHT_BROWSERS_PATH, P.browsers, 'loadPlaywright: its browsers are the data folder’s')
+  if (keep === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH; else process.env.PLAYWRIGHT_BROWSERS_PATH = keep
+  rmSync(data, { recursive: true, force: true })
+}
+console.log('webkit set-up: unit ok')
 {
   const d = mkdtempSync(join(tmpdir(), 'pl-settings-'))
   assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }, 'settings: defaults with no file (the web interface is local only, and off at start)')
@@ -1928,7 +1995,7 @@ if (!process.argv.includes('--unit')) {
     assert.ok(dr.profiles.includes('moodle') && dr.tools.includes('rise') && dr.viewports.includes('iphone') && dr.presets.includes('storage'), 'doctor: names')
     assert.deepEqual(dr.fixes.map(f => f.id), FIX_IDS, 'doctor: every fix, with a label')
     const nopw = JSON.parse(node(['doctor', '--json'], { env: { ...process.env, PACKAGE_LAB_NO_PLAYWRIGHT: '1' } }).stdout)
-    assert.ok(!nopw.checks[2].ok && !nopw.capabilities.webkit && /Install it with/.test(nopw.checks[2].detail), 'doctor: no Playwright means no WebKit')
+    assert.ok(!nopw.checks[2].ok && !nopw.capabilities.webkit && /webkit install/.test(nopw.checks[2].detail), 'doctor: no Playwright means no WebKit')
     const busy = await new Promise(res => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => res(srv)) })
     const bj = JSON.parse(node(['doctor', '--json', '--port', String(busy.address().port)]).stdout)
     busy.close()
@@ -2363,7 +2430,7 @@ console.log('SEEN ' + JSON.stringify({ protocol: location.protocol, host: locati
 
   // Device sizes in Electron, and other browsers (P2.3). Without Playwright WebKit refuses and says how to install it.
   const noPw = node(['run', good, '--browser', 'webkit', '--wait', '1'], { env: { ...process.env, PACKAGE_LAB_NO_PLAYWRIGHT: '1' } })
-  assert.equal(noPw.status, 2, 'browser: no Playwright fails'); assert.match(noPw.stderr, /Playwright, which isn’t installed here\. Install it with: npm i -D playwright && npx playwright install webkit/, 'browser: the refusal says how to install: ' + noPw.stderr)
+  assert.equal(noPw.status, 2, 'browser: no Playwright fails'); assert.match(noPw.stderr, /aren’t set up yet.*package-lab webkit install/, 'browser: the refusal says how to install: ' + noPw.stderr)
   assert.equal(node(['run', good, '--browser', 'firefox']).status, 2, 'browser: a bad name fails'); assert.equal(node(['run', good, '--viewport', 'tv']).status, 2, 'viewport: a bad size fails')
   const vpOut = join(work, 'iphone-run.json'), vpRun = run(good, '--viewport', 'iphone', '--wait', '2', '--out', vpOut), vpSaved = JSON.parse(readFileSync(vpOut, 'utf8'))
   const vpDom = vpSaved.trace.probe.find(p => p.type === 'dom' && /lesson\.html/.test(p.frame))
@@ -2374,7 +2441,7 @@ console.log('SEEN ' + JSON.stringify({ protocol: location.protocol, host: locati
   let wkReady = false   // Playwright and its WebKit are here (slow checks; not repeated in the forced-trace pass, which only changes Electron runs)
   if (slow && process.env.PACKAGE_LAB_FORCE_TRACE !== '1') {
     const wkProbe = node(['run', good, '--browser', 'webkit', '--wait', '3', '--json'])
-    if (wkProbe.status !== 0 && /Install it with/.test(wkProbe.stderr)) console.log('webkit: skipped (' + wkProbe.stderr.trim().split('\n')[0] + ')')
+    if (wkProbe.status !== 0 && /webkit install/.test(wkProbe.stderr)) console.log('webkit: skipped (' + wkProbe.stderr.trim().split('\n')[0] + ')')
     else {
       wkReady = true
       assert.equal(wkProbe.status, 0, 'webkit: ' + wkProbe.stderr)
@@ -3095,6 +3162,25 @@ console.log('SEEN ' + JSON.stringify({ protocol: location.protocol, host: locati
     const t0 = Date.now(), all = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--slow'], { env: { ...process.env, PACKAGE_LAB_FORCE_TRACE: '1' }, encoding: 'utf8', maxBuffer: 64 * 1024 ** 2 })
     assert.equal(all.status, 0, 'forced trace pass:\n' + all.stdout.slice(-2000) + all.stderr.slice(-4000))
     console.log(`forced trace pass: ok (${Math.round((Date.now() - t0) / 1000)} s)`)
+  }
+  // WebKit set-up for real (W1): the CLI downloads the pinned Playwright and its WebKit into a temporary data folder, which then loads. Needs the network.
+  if (slow && !forced) {
+    const net = await fetch(wksetup.PIN.tarball, { method: 'HEAD', signal: AbortSignal.timeout(5000) }).then(r => r.ok, () => false)
+    if (!net) console.log('webkit set-up: skipped (no network)')
+    else {
+      const data = mkdtempSync(join(tmpdir(), 'pl-wk-e2e-')), env = { ...process.env, PACKAGE_LAB_DATA: data }
+      try {
+        assert.equal(JSON.parse(node(['webkit', '--json'], { env }).stdout).installed, null, 'webkit set-up: nothing at first')
+        const inst = node(['webkit', 'install'], { env, timeout: 900000 }); assert.equal(inst.status, 0, 'webkit install: ' + inst.stderr)
+        const st = JSON.parse(node(['webkit', '--json'], { env }).stdout)
+        assert.deepEqual([st.installed, st.update], [wksetup.PIN.version, false], 'webkit set-up: installed at the pin')
+        const pw = await loadPlaywright({ local: () => Promise.reject(Object.assign(new Error("Cannot find package 'playwright'"), { code: 'ERR_MODULE_NOT_FOUND' })), data })
+        assert.ok(existsSync(pw.webkit.executablePath()) && pw.webkit.executablePath().startsWith(wksetup.paths(data).browsers), 'webkit set-up: WebKit is in the data folder')
+        assert.match(node(['doctor', '--json'], { env }).stdout, /"capabilities"/, 'webkit set-up: doctor still runs')
+        assert.equal(node(['webkit', 'remove'], { env }).status, 0); assert.ok(!existsSync(wksetup.paths(data).dir), 'webkit remove: gone')
+      } finally { rmSync(data, { recursive: true, force: true }) }
+      console.log('webkit set-up: end to end ok')
+    }
   }
   // The desktop window (E0.1): test/ui.js opens the app, clicks through it and fails if a visible behaviour breaks.
   if (slow && !forced) {

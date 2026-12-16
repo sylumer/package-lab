@@ -5,8 +5,12 @@
 // https://cdn.content.invalid/ (lab://content/), the probe goes in ahead of every page's own scripts, and what the browser
 // reports is written as the same trace as a run in Electron, with trace.browser = 'webkit'. There is no coverage, no
 // caught errors, no script sources and no script list: Playwright can't see them. Findings that use them say nothing.
-// Playwright is an optional devDependency, loaded when a WebKit run starts. See docs/developer-guide.md.
+// Playwright is not bundled: a devDependency in a source checkout, otherwise set up into the data folder (webkit-setup.js). It is
+// loaded when a WebKit run starts. See docs/developer-guide.md.
 import { existsSync, readFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { paths, status, dataFolder } from './webkit-setup.js'
 import { unzip } from './zip.js'
 import { analyze } from './analyze.js'
 import { answerFor, buildAnswer, userAgentPin } from './pins.js'
@@ -14,18 +18,21 @@ import { probeSource, FLUSH, CAP } from './recorder.js'
 import { serveRequest, launchPlan, toLab, WEBKIT_ORIGINS } from './launch.js'
 import { createLrs, maskTokens, MAX_BODY } from './lrs.js'
 
-const HOW = 'npm i -D playwright && npx playwright install webkit'
-// Only a source checkout can run WebKit: a packaged app (inside the app's resources folder or app.asar, or with no package.json beside src/) has no Playwright.
-const packaged = () => /\.asar|\/resources\/app\//i.test(decodeURIComponent(import.meta.url)) || !existsSync(new URL('../package.json', import.meta.url))
-const INSTALL = () => packaged() ? 'WebKit runs need the Package Lab source checkout with Playwright installed; the packaged app can’t run them.' : `WebKit runs need Playwright, which isn’t installed here. Install it with: ${HOW}`
-// PACKAGE_LAB_NO_PLAYWRIGHT=1 makes it fail to load, as it does where it isn't installed: for tests.
-export async function loadPlaywright() {
-  if (process.env.PACKAGE_LAB_NO_PLAYWRIGHT) throw new Error(INSTALL())
-  try { return await import('playwright') } catch (e) {
+const INSTALL = 'WebKit runs need Playwright and WebKit, which aren’t set up yet. Set them up in the app (choose Browser › WebKit, or Settings › WebKit) or run: package-lab webkit install'
+// Where Playwright comes from, in order: node_modules (a source checkout), then the data folder's own copy (webkit-setup.js; its
+// browsers are kept there too, so PLAYWRIGHT_BROWSERS_PATH points at them). The data folder is the one the app or CLI uses
+// (PACKAGE_LAB_DATA, which the apps set for the runner). local and data are for tests.
+// PACKAGE_LAB_NO_PLAYWRIGHT=1 makes it fail to load, as it does where it isn't set up: for tests.
+export async function loadPlaywright({ local = () => import('playwright'), data = dataFolder() } = {}) {
+  if (process.env.PACKAGE_LAB_NO_PLAYWRIGHT) throw new Error(INSTALL)
+  try { return await local() } catch (e) {
     // Only the package 'playwright' itself being absent is "not installed"; a module it needs that is missing is a different problem.
     if (e?.code !== 'ERR_MODULE_NOT_FOUND' || !/['"]playwright['"]/.test(String(e.message).split('\n')[0])) throw e
-    throw new Error(INSTALL())
   }
+  const { lib, browsers } = paths(data)
+  if (!status(data).installed) throw new Error(INSTALL)
+  process.env.PLAYWRIGHT_BROWSERS_PATH = browsers
+  return import(pathToFileURL(join(lib, 'index.mjs')).href)
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -45,7 +52,7 @@ export async function runWebkit({ plan, wait = 10, stop = () => false, onReady }
   const pw = await loadPlaywright(), vp = o.viewport
   let browser
   try { browser = await pw.webkit.launch() } catch (e) {
-    throw new Error(/Executable doesn.t exist|install/i.test(e.message) ? (packaged() ? INSTALL() : `WebKit isn’t installed for Playwright. Install it with: ${HOW}`) : `WebKit didn’t start: ${e.message.split('\n')[0]}`)
+    throw new Error(/Executable doesn.t exist|install/i.test(e.message) ? INSTALL : `WebKit didn’t start: ${e.message.split('\n')[0]}`)
   }
   try {
     const ctx = await browser.newContext({ viewport: { width: vp?.width ?? 1100, height: vp?.height ?? 800 }, deviceScaleFactor: vp?.deviceScaleFactor ?? 1, isMobile: !!vp?.mobile, hasTouch: !!vp?.touch,

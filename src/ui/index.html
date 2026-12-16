@@ -88,6 +88,7 @@
       <div class="gwrap"><details class="group" open><summary>Browser and device</summary>
         <label>Browser <select id="browser" title="Chromium is the app’s own browser. WebKit is Safari’s engine.">
           <option value="chromium">Chromium</option><option value="webkit">WebKit (Safari’s engine)</option></select></label>
+        <div id="wk-need" hidden><p class="small" id="wk-explain"></p><p class="small"><button type="button" id="wk-setup">Set up WebKit…</button> <span class="muted" id="wk-progress" role="status"></span></p></div>
         <label>Device size <select id="viewport" title="Run at a phone or tablet size, with touch and that device’s user agent.">
           <option value="">Window as it is</option><option value="iphone">iPhone (390×844)</option><option value="ipad">iPad (820×1180)</option><option value="android-phone">Android phone (412×915)</option><option value="custom">Custom size…</option></select></label>
         <div id="viewport-custom" class="fields" hidden><label>Width <input id="viewport-w" type="number" min="100" max="10000" value="390"></label> <label>Height <input id="viewport-h" type="number" min="100" max="10000" value="844"></label></div>
@@ -145,6 +146,9 @@
     <p><button type="button" id="cli-install">Install</button> <button type="button" class="secondary" id="cli-uninstall">Uninstall</button></p>
     <p><label><input type="checkbox" id="cli-keep"> Keep the command line pointing at this copy</label></p>
     <p class="muted small">Puts <code>package-lab</code> on your PATH, so Terminal or PowerShell can check and run packages, and run many at once. When the command runs another copy of Package Lab, it is updated to this one at launch.</p></fieldset>
+  <fieldset id="set-webkit"><legend>WebKit</legend>
+    <p class="small" id="wk-status"></p><p class="muted small" id="wk-detail"></p>
+    <p><button type="button" class="secondary" id="wk-s-setup">Set up WebKit…</button> <button type="button" class="secondary" id="wk-s-remove">Remove</button> <span class="muted small" id="wk-s-progress" role="status"></span></p></fieldset>
   <p class="muted small" id="set-status" role="status"></p>
   <form method="dialog"><button class="secondary" id="set-cancel">Close</button> <button type="button" id="set-save">Save port</button></form></dialog>
 <dialog id="record-dialog" aria-labelledby="record-title"><h2 id="record-title"></h2><p id="record-note" class="muted small"></p>

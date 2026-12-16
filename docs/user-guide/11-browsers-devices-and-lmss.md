@@ -12,9 +12,11 @@ environment, and Package Lab can imitate each part of it.
 **Settings › Browser and device › Browser** chooses the engine:
 
 - **Chromium**: Package Lab's own browser, the engine inside Chrome and Edge. Everything works.
-- **WebKit (Safari's engine)**: the engine of Safari, and of every browser on an iPhone and iPad. It needs Package Lab
-  run from its source code, with WebKit added ([chapter 14](14-working-at-scale.md#add-webkit)): the downloaded
-  app can't run WebKit, and says so if you choose it.
+- **WebKit (Safari's engine)**: the engine of Safari, and of every browser on an iPhone and iPad. It needs Playwright
+  and its WebKit, a download of about 300 MB that Package Lab keeps in its data folder. Choosing WebKit when it isn't
+  set up explains this and offers **Set up WebKit…**; **Settings › WebKit** shows what is installed, updates it and
+  removes it (from a terminal: `package-lab webkit install`, `update` or `remove`). On Windows, Playwright's WebKit is
+  not a browser anyone ships, so treat it as a rough guide to Safari's behaviour, not a test of Safari.
 
 A WebKit run uses the same test LMS, files, changes, pins, answers, profile and storage setting. It records requests,
 console messages, uncaught errors and API calls, but not coverage, caught errors or script sources, so it can't be
@@ -88,14 +90,14 @@ Three experiment presets, from the **Experiments** view, try all of it at once:
 *“Fine on my PC, broken on my iPad.”*
 
 1. Run it for 10 seconds with the default settings. How far does it get?
-2. Set **Browser** to **WebKit** (it needs the source code with WebKit added: see [chapter 14](14-working-at-scale.md#add-webkit))
+2. Set **Browser** to **WebKit** (the first time, choose **Set up WebKit…**)
    and **Device size** to **iPad**, and run again. How far now? What does the course show? Would WebKit alone, at the
    normal size, have been enough?
 3. Read **Errors**. What is the error, and which line of which file? What does that code use?
 4. Now run the **browsers** experiment. Does the table agree?
 5. Put **Browser** and **Device size** back.
 
-With the downloaded app you can do step 1 only: WebKit needs the source code. Read the other steps, then
+Set up WebKit first, as above, then do the steps. When you have tried them, read
 [the answer](appendix-a-answers.md#10-fails-in-safari), which gives what each WebKit run shows.
 
 ## Try it: `11-fails-in-some-lmss.zip`
