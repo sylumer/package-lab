@@ -32,7 +32,7 @@ import { normaliseOptions, cliCommand, VIEWPORTS, viewportName, optionsSummary }
 import { PRESETS, planVariants, runResult, summarise, experimentFindings } from '../src/experiments.js'
 import { diffLines, unified } from '../src/textdiff.js'
 import { markdown, slugOf, headings, searchDocs, keysFor } from '../src/ui/markdown.js'
-import { MARKER, shQuote, macWrapper, winWrapper, winRelativeWrapper, wrapper, wrapperInfo, sameApp, targets, isTemporary, findOnPath, launchAction, statusText, parseRegQuery, regAddArgs, pathHas, pathWith, pathWithout } from '../src/cli-install.js'
+import { MARKER, shQuote, macWrapper, winWrapper, winRelativeWrapper, wrapper, wrapperInfo, sameApp, targets, isTemporary, findOnPath, launchAction, statusText, parseRegQuery, userPathFrom, regAddArgs, pathHas, pathWith, pathWithout } from '../src/cli-install.js'
 import { dataDir, appBinaries, executable, openCommand, installHint, dataOverride, PORTABLE_DIR, runnerEnv, electronChoice, nodeEnv, cliDataDir } from '../src/platform.js'
 import icoWriter from '../scripts/ico.cjs'
 import { DOCS, GUIDE, MAX_IMAGE, inlineImages } from '../src/docs.js'
@@ -1675,6 +1675,9 @@ console.log('completion and experiment report: unit ok')
   assert.deepEqual([wksetup.status(data).installed, wksetup.status(data).update], ['0.0.1', true], 'webkit status: an older version is an update')
   rmSync(join(P.lib, 'package.json')); assert.equal(wksetup.status(data).installed, null, 'webkit status: a record without the library isn’t set up')
   writeFileSync(P.record, 'not json'); assert.equal(wksetup.status(data).installed, null, 'webkit status: a damaged record isn’t set up')
+  // Windows: a folder something holds open (EBUSY) gets a readable error, anything else passes through unchanged.
+  for (const code of ['EBUSY', 'EPERM', 'ENOTEMPTY']) assert.throws(() => wksetup.guarded('WebKit’s folder', () => { throw Object.assign(new Error('EBUSY: resource busy'), { code }) }), /in use.*Stop any WebKit run/, 'webkit: ' + code + ' says it is in use')
+  assert.throws(() => wksetup.guarded('x', () => { throw Object.assign(new Error('boom'), { code: 'EACCES' }) }), /boom/, 'webkit: other errors are left as they are'); assert.equal(wksetup.guarded('x', () => 7), 7)
   assert.equal(wksetup.remove(data).installed, null); assert.ok(!existsSync(P.dir), 'webkit remove: the folder is gone'); wksetup.remove(data)   // and removing nothing is fine
   assert.equal(wksetup.dataFolder({ PACKAGE_LAB_DATA: '/x' }), '/x', 'webkit: the data folder follows PACKAGE_LAB_DATA')
 
@@ -1693,13 +1696,14 @@ console.log('completion and experiment report: unit ok')
 console.log('webkit set-up: unit ok')
 {
   const d = mkdtempSync(join(tmpdir(), 'pl-settings-'))
-  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }, 'settings: defaults with no file (the web interface is local only, and off at start)')
+  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '', cliNote: '' }, 'settings: defaults with no file (the web interface is local only, and off at start)')
   writeFileSync(join(d, 'settings.json'), '{nope'); assert.equal(readSettings(d).port, 4880, 'settings: corrupt JSON falls back')
   writeFileSync(join(d, 'settings.json'), '{"port":80}'); assert.equal(readSettings(d).port, 4880, 'settings: an invalid saved port falls back')
   for (const bad of [80, 70000, 'abc', 4880.5]) { assert.ok(!validPort(bad)); assert.throws(() => writeSettings(d, { port: bad }), /1024 to 65535/, 'settings: rejects ' + bad) }
-  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '' }, 'settings: round trip')
+  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '', cliNote: '' }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false, keepCli: true, cliDeclined: '', cliNote: '' }, 'settings: round trip')
   // The command line (A2): kept pointing at this copy unless turned off; a cancelled update is remembered by version.
   assert.deepEqual([writeSettings(d, { keepCli: false }).keepCli, writeSettings(d, { cliDeclined: '0.4.0' }).cliDeclined, readSettings(d).keepCli], [false, '0.4.0', false], 'settings: keepCli and cliDeclined are kept')
+  assert.deepEqual([writeSettings(d, { cliNote: 'Couldn’t update' }).cliNote, readSettings(d).cliNote], ['Couldn’t update', 'Couldn’t update'], 'settings: cliNote (what the launch-time update did) is kept'); assert.throws(() => writeSettings(d, { cliNote: 4 }), /text/, 'settings: cliNote is a string')
   assert.throws(() => writeSettings(d, { keepCli: 'no' }), /on or off/, 'settings: keepCli is a boolean'); assert.throws(() => writeSettings(d, { cliDeclined: 4 }), /version/, 'settings: cliDeclined is a string')
   // The appearance (E3.4): system, light or dark; anything else reads as system and is refused on write.
   writeFileSync(join(d, 'settings.json'), '{"theme":"dark"}'); assert.equal(readSettings(d).theme, 'dark', 'settings: a saved theme is read')
@@ -1870,7 +1874,13 @@ console.log('markdown: unit ok')
     }
     const win = ['C:\\Program Files\\Package Lab\\Package Lab.exe', 'C:\\Program Files\\Package Lab\\resources\\app\\bin\\package-lab.js']
     const wtext = winWrapper(...win)
-    assert.equal(wtext, ['@echo off', `rem ${MARKER}. Runs the command line inside the folder below; reinstall from Package Lab if the folder moves.`, 'setlocal', 'set ELECTRON_RUN_AS_NODE=1', `"${win[0]}" "${win[1]}" %*`, 'exit /b %ERRORLEVEL%', ''].join('\r\n'), 'cli-install: the Windows wrapper')
+    assert.equal(wtext, ['@echo off', `rem ${MARKER}. Runs the command line inside the folder below; reinstall from Package Lab if the folder moves.`, 'setlocal', 'set "PL_CP="', 'for /f "tokens=2 delims=:." %%a in (\'chcp\') do set "PL_CP=%%a"', '@chcp 65001 >nul', 'set ELECTRON_RUN_AS_NODE=1', `"${win[0]}" "${win[1]}" %*`, 'set PL_RC=%ERRORLEVEL%', 'if defined PL_CP @chcp %PL_CP% >nul', 'exit /b %PL_RC%', ''].join('\r\n'), 'cli-install: the Windows wrapper')
+    // Non-ASCII paths: cmd reads the file in the OEM code page, so UTF-8 is switched on before the first such line and the old page restored after; the exit status survives.
+    const uni = ['C:\\Users\\José 李\\Package Lab\\Package Lab.exe', 'C:\\Users\\José 李\\Package Lab\\resources\\app\\bin\\package-lab.js'], ut = winWrapper(...uni), ul = ut.split('\r\n')
+    assert.ok(ut.includes(`"${uni[0]}" "${uni[1]}" %*`) && !ut.replace(/\r\n/g, '').includes('\n') && ul[1].includes(MARKER) && ul[0] === '@echo off', 'cli-install: Windows wrapper keeps CRLF, the marker on line 2, and the é/CJK path')
+    assert.ok(ul.indexOf('@chcp 65001 >nul') > 0 && ul.indexOf('@chcp 65001 >nul') < ul.findIndex(l => l.includes('José')) && ul.some(l => l.includes('for /f') && l.includes('chcp')) && ul.findIndex(l => l.startsWith('if defined PL_CP @chcp')) > ul.findIndex(l => l.includes('José')) && ul.at(-2) === 'exit /b %PL_RC%', 'cli-install: UTF-8 before the path, the old code page back after, the exit code kept')
+    assert.deepEqual(wrapperInfo('win32', ut), { exe: uni[0], script: uni[1], relative: false }, 'cli-install: the é/CJK path reads back')
+    assert.ok(!/[^\x00-\x7f]/.test(ul.slice(0, ul.findIndex(l => l.includes('José'))).join('\n')), 'cli-install: every line before the path is ASCII')
     for (const odd of ['C:\\a b\\R&D\\100%\\x^y\\Package Lab.exe', 'D:\\%PATH%\\^&\\PL.exe', 'C:\\50%%\\PL.exe']) {
       const t = winWrapper(odd, odd + '.js')
       assert.ok(t.includes(`"${odd.replace(/%/g, '%%')}" `), `cli-install: % is doubled in ${odd}`)
@@ -1908,7 +1918,13 @@ console.log('markdown: unit ok')
       ['Not installed.', 'Not installed. A different package-lab at /b/package-lab was left alone.', 'Installed at /u/package-lab, runs this copy.', 'Installed at /u/package-lab, runs another copy (/old/PL).', 'Installed at /u/p, runs another copy (/old/PL, which is gone).'], 'cli-install: statusText')
     // The Windows user PATH: read unexpanded, written as REG_EXPAND_SZ, nothing lost.
     const q = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\\r\n\r\n'
-    assert.equal(parseRegQuery(q), '%USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\', 'cli-install: reg query value, unexpanded'); assert.equal(parseRegQuery('ERROR: The system was unable to find the specified registry key or value.'), '', 'cli-install: no user PATH yet')
+    assert.equal(parseRegQuery(q), '%USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\', 'cli-install: reg query value, unexpanded'); assert.equal(parseRegQuery('ERROR: The system was unable to find the specified registry key or value.'), null, 'cli-install: no Path line')
+    // A failed read is never an empty PATH: only a Path value that is really absent gives '' (and a write that drops entries can't follow).
+    const none = { status: 1, out: 'ERROR: The system was unable to find the specified registry key or value.\r\n' }, listing = (...l) => ({ status: 0, out: ['', 'HKEY_CURRENT_USER\\Environment', ...l, ''].join('\r\n') })
+    assert.equal(userPathFrom({ status: 0, out: q }), '%USERPROFILE%\\bin;C:\\Tools;C:\\Lab\\', 'cli-install: userPathFrom reads the value'); assert.equal(userPathFrom({ status: 0, out: '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    \r\n' }), '', 'cli-install: an empty Path value is empty')
+    assert.equal(userPathFrom(none), '', 'cli-install: no Path value (English message)'); assert.equal(userPathFrom({ status: 1, out: 'FEHLER: Das System kann den angegebenen Registrierungsschlüssel nicht finden.' }, listing('    TEMP    REG_EXPAND_SZ    %USERPROFILE%\\Temp')), '', 'cli-install: no Path value (other language: the key lists without one)')
+    for (const [what, a, b] of [['access denied', { status: 1, out: 'ERROR: Access is denied.' }, null], ['reg missing', { status: null, out: '' }, null], ['status 0, no Path line', { status: 0, out: 'garbage' }, null], ['failed, and the key does not list either', { status: 1, out: 'FEHLER' }, { status: 1, out: 'FEHLER' }], ['failed, key lists a Path', { status: 1, out: 'FEHLER' }, listing('    Path    REG_SZ    C:\\a')]])
+      assert.throws(() => userPathFrom(a, b), /couldn’t read your user PATH/, `cli-install: ${what} throws, never an empty PATH`)
     const v = parseRegQuery(q)
     assert.equal(pathWith(v, 'D:\\PL'), v + ';D:\\PL', 'cli-install: pathWith appends'); assert.equal(pathWith(v, 'c:\\lab'), v, 'cli-install: pathWith knows what is there (case, trailing backslash)'); assert.equal(pathWith('', 'D:\\PL'), 'D:\\PL')
     assert.equal(pathWithout(v, 'C:\\LAB'), '%USERPROFILE%\\bin;C:\\Tools', 'cli-install: pathWithout keeps the rest, unexpanded'); assert.ok(pathHas(v, 'C:\\Tools\\') && !pathHas(v, 'C:\\Too'))

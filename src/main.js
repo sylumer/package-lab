@@ -11,11 +11,11 @@
 //   --no-window          no desktop window (with --serve: a server only)
 //   --show-runs          with --no-window: show the content windows anyway
 import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, Tray, Notification, clipboard, nativeImage, shell, systemPreferences, nativeTheme } from 'electron'
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync, accessSync, constants } from 'node:fs'
-import { spawn, execFile, execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync, accessSync, lstatSync, constants } from 'node:fs'
+import { spawn, spawnSync, execFile, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
-import { shQuote, wrapper, wrapperInfo, sameApp, targets, isTemporary, temporaryMessage, launchAction, statusText, regQueryArgs, regAddArgs, parseRegQuery, pathWith, pathWithout, BROADCAST_PS } from './cli-install.js'
+import { shQuote, wrapper, wrapperInfo, sameApp, targets, isTemporary, temporaryMessage, launchAction, statusText, regQueryArgs, regAddArgs, parseRegQuery, userPathFrom, REG_KEY, pathWith, pathWithout, BROADCAST_PS } from './cli-install.js'
 import { tmpdir, homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { unzip } from './zip.js'
@@ -54,6 +54,8 @@ import { instrument, instrumentHtml, restoreTrace, lastEvents, eventCount, MAX_T
 // Electron's own warning about pages without a CSP would show as an error of every run's content; it is about Package Lab, not the course.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 
+// Windows shows a toast only from an app with an identity: an unsigned portable exe has none until it sets one (no Start-menu shortcut needed).
+if (process.platform === 'win32') app.setAppUserModelId('com.sylumer.package-lab')
 protocol.registerSchemesAsPrivileged([{ scheme: 'lab', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
 // ---- Flags ----
@@ -62,8 +64,9 @@ const flag = name => argv.find(a => a === `--${name}` || a.startsWith(`--${name}
 const flagValue = (name, dflt) => { const a = flag(name); return a === undefined ? undefined : a.includes('=') ? a.slice(a.indexOf('=') + 1) : dflt }
 const JOB = flagValue('run', '')
 const SERVE = flag('serve') !== undefined
-const WINDOW = !JOB && flag('no-window') === undefined
-const SHOW_RUNS = WINDOW || flag('show-runs') !== undefined
+// let: a headless --serve that is opened as the app (second-instance, below) becomes a desktop app.
+let WINDOW = !JOB && flag('no-window') === undefined
+let SHOW_RUNS = WINDOW || flag('show-runs') !== undefined
 
 // Headless runs use a throwaway profile, so they never touch the desktop app's saved runs or its lock.
 if (JOB) app.setPath('userData', join(tmpdir(), `package-lab-run-${process.pid}`))
@@ -695,6 +698,8 @@ function macroPath(name) {
   if (!p.startsWith(d + sep)) throw new Error('A macro name can’t reach outside the macros folder.')
   return p
 }
+// Setting up, updating or removing WebKit under a WebKit run would pull the library out from under it.
+const noWebkitRun = () => { if (active?.webkit) throw new Error('A WebKit run is under way. Stop it first, then set up, update or remove WebKit.') }
 const handlers = {
   settings: () => ({ ...readSettings(app.getPath('userData')), defaults: { port: DEFAULT_PORT }, path: join(app.getPath('userData'), 'settings.json') }),
   // Any of them alone is fine: the appearance applies at once (E3.4); the port and network access restart the web interface if it is on (error: why it didn't come back).
@@ -710,15 +715,16 @@ const handlers = {
     const settings = writeSettings(dir, { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }), ...(network !== undefined && { network }), ...(autoStart !== undefined && { autoStart }) })
     applyTheme()
     let error = null
-    if (web && (webOptions().host !== webOpts.host || settings.port !== webOpts.port)) try { await restartWebInterface() } catch (e) { error = webError(e, settings.port) }
+    // Only a change to the port or network access moves the server, and only if it differs from where it runs now: a theme change, or a server started with --serve=<port> / --host, stays put.
+    if (web && (port !== undefined || network !== undefined) && (webOptions().host !== webOpts.host || settings.port !== webOpts.port)) try { await restartWebInterface() } catch (e) { error = webError(e, settings.port) }
     return { settings, free: await portFree(settings.port), error }
   },
   'web-copy': () => { if (web) clipboard.writeText(web.url) },   // the toolbar's Web on indicator (desktop only: web.js DESKTOP_ONLY)
   // WebKit setup (W1, src/webkit-setup.js). Also in the web interface: they take nothing from the page (a fixed, pinned download into the data folder),
   // and someone who chooses WebKit there would otherwise be stuck, so they aren't DESKTOP_ONLY.
   'webkit-status': () => ({ ...webkit.status(app.getPath('userData')), explain: webkit.EXPLAIN, windows: process.platform === 'win32' }),
-  'webkit-install': async () => { await webkit.install({ data: app.getPath('userData'), onProgress: text => emit('webkit-progress', text) }); return handlers['webkit-status']() },
-  'webkit-remove': () => { webkit.remove(app.getPath('userData')); return handlers['webkit-status']() },
+  'webkit-install': async () => { noWebkitRun(); await webkit.install({ data: app.getPath('userData'), onProgress: text => emit('webkit-progress', text) }); return handlers['webkit-status']() },
+  'webkit-remove': () => { noWebkitRun(); webkit.remove(app.getPath('userData')); return handlers['webkit-status']() },
   docs: () => DOCS,
   guide: () => GUIDE,
   doc: ({ name }) => {   // name comes from a browser in the web interface: only the bundled docs. Their PNG images come inline (docs.js inlineImages).
@@ -953,19 +959,27 @@ for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (_e, arg
 // Windows in WindowsApps, else the app folder's own package-lab.cmd on the user PATH. Only a file with the marker line is ever replaced or removed.
 const cliWin = process.platform === 'win32', useReg = cliWin && !process.env.PACKAGE_LAB_CLI_DIR, cliExe = () => process.execPath, cliScript = () => join(app.getAppPath(), 'bin', 'package-lab.js')
 const readText = p => { try { return readFileSync(p, 'utf8') } catch { return null } }
+// Something is there, readable or not (a dangling symlink, a file we can't open): never a free slot, so never overwritten.
+const taken = p => { try { lstatSync(p); return true } catch (e) { return e.code !== 'ENOENT' } }
 const writable = d => { try { accessSync(d, constants.W_OK); return true } catch { return false } }
-const winUserPath = () => { try { return parseRegQuery(execFileSync('reg', regQueryArgs, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })) } catch { return '' } }
+// Throws when the user PATH can't be read (userPathFrom): a caller that writes must never fall back to an empty one. A key listing says "no Path value" in any language.
+const reg = args => { const r = spawnSync('reg', args, { encoding: 'utf8', windowsHide: true }); return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` } }
+const winUserPath = () => { const q = reg(regQueryArgs); return userPathFrom(q, q.status === 0 ? null : reg(['query', REG_KEY])) }
 const winSetPath = value => { execFileSync('reg', regAddArgs(value), { windowsHide: true, stdio: 'ignore' }); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', BROADCAST_PS], { windowsHide: true, stdio: 'ignore', timeout: 20000 }) } catch { /* new windows read the registry anyway */ } }
-// The app folder on the user PATH whose package-lab.cmd is ours, or null.
-const winPathDir = () => winUserPath().split(';').filter(Boolean).find(d => { const t = readText(join(d, 'package-lab.cmd')); return t && wrapperInfo('win32', t) })
+// The folder on the user PATH whose package-lab.cmd is ours: { dir, info }, or null (also when the PATH can't be read: this only looks). value: a PATH already read.
+const winPathEntry = value => {
+  try { value ??= winUserPath() } catch { return null }
+  for (const dir of value.split(';').filter(Boolean)) { const t = readText(join(dir, 'package-lab.cmd')), info = t && wrapperInfo('win32', t); if (info) return { dir, info } }
+  return null
+}
 
 // Where the command is now: state none, this (runs this copy) or other; foreign is a package-lab of someone else's at a place Package Lab would use (left alone).
 function cliStatus() {
   const settings = readSettings(app.getPath('userData')), slots = targets(process.platform, process.env, app.getPath('home')).map(path => ({ path, text: readText(path) }))
   const ours = slots.map(s => ({ ...s, info: s.text === null ? null : wrapperInfo(process.platform, s.text) })), hit = ours.find(s => s.info)
-  const foreign = ours.find(s => s.text !== null && !s.info)?.path ?? null, base = { foreign, keep: settings.keepCli, declined: settings.cliDeclined, version: app.getVersion(), temporary: isTemporary(process.platform, cliExe(), process.env) }
+  const foreign = ours.find(s => !s.info && taken(s.path))?.path ?? null, base = { foreign, keep: settings.keepCli, declined: settings.cliDeclined, note: settings.cliNote, version: app.getVersion(), temporary: isTemporary(process.platform, cliExe(), process.env) }
   let found = hit && { path: hit.path, runs: hit.info.exe, viaPath: false }
-  if (!found && useReg) { const dir = winPathDir(); if (dir) found = { path: join(dir, 'package-lab.cmd'), runs: join(dir, 'Package Lab.exe'), viaPath: true } }
+  if (!found && useReg) { const e = winPathEntry(); if (e) found = { path: join(e.dir, 'package-lab.cmd'), runs: e.info.relative ? join(e.dir, 'Package Lab.exe') : e.info.exe, viaPath: true } }   // the folder's own wrapper says which exe it runs
   if (!found) return { ...base, state: 'none', text: statusText({ state: 'none', foreign }) }
   const state = sameApp(process.platform, found.runs, cliExe()) ? 'this' : 'other', s = { state, path: found.path, runs: found.runs, runsExists: existsSync(found.runs), foreign }
   return { ...base, ...s, viaPath: found.viaPath, needsAdmin: state === 'other' && process.platform === 'darwin' && !writable(dirname(found.path)), text: statusText(s) }
@@ -983,13 +997,13 @@ async function writeCommand(dest, text) {
   try { writeFileSync(file, text, { mode: 0o755 }); await asAdmin(`mkdir -p ${shQuote(dir)} && install -m 755 ${shQuote(file)} ${shQuote(dest)}`) } finally { rmSync(tmp, { recursive: true, force: true }) }
   return true
 }
-const ownFolderCmd = () => { const t = readText(join(dirname(cliExe()), 'package-lab.cmd')); return !!t && !!wrapperInfo('win32', t) }
+const ownFolderCmd = () => basename(cliExe()) === 'Package Lab.exe' && (() => { const t = readText(join(dirname(cliExe()), 'package-lab.cmd')); return !!t && !!wrapperInfo('win32', t) })()
 
 // Install, or update to this copy. quiet: at launch (D8), so no dialog afterwards. Returns { path, ... } or { cancelled: true }.
 async function cliInstall({ quiet = false } = {}) {
   if (isTemporary(process.platform, cliExe(), process.env)) throw new Error(temporaryMessage(process.platform))
   const st = cliStatus(), places = targets(process.platform, process.env, app.getPath('home')), text = wrapper(process.platform, cliExe(), cliScript())
-  const free = places.find(p => readText(p) === null)
+  const free = places.find(p => !taken(p))
   let dest = st.viaPath ? null : st.path ?? free ?? null, viaPath = false, admin = false
   if (!dest && !useReg) throw new Error(`There is already a package-lab at ${st.foreign} that Package Lab didn’t install, so Package Lab leaves it alone. Remove it yourself, then install again.`)
   try { if (dest) admin = await writeCommand(dest, text) }
@@ -1004,10 +1018,10 @@ async function cliInstall({ quiet = false } = {}) {
   }
   if (useReg && !dest) {   // the app folder's own package-lab.cmd, put on the user PATH in place of any other copy's
     if (!ownFolderCmd()) throw new Error('Package Lab couldn’t write to WindowsApps, and this copy has no package-lab.cmd beside Package Lab.exe to put on the PATH. Use a copy from the downloaded zip.')
-    const old = winPathDir(), mine = dirname(cliExe())
-    winSetPath(pathWith(old ? pathWithout(winUserPath(), old) : winUserPath(), mine)); viaPath = true; dest = join(mine, 'package-lab.cmd')
+    const cur = winUserPath(), old = winPathEntry(cur)?.dir, mine = dirname(cliExe())   // throws if the PATH can't be read: nothing has been written yet
+    winSetPath(pathWith(old ? pathWithout(cur, old) : cur, mine)); viaPath = true; dest = join(mine, 'package-lab.cmd')
   }
-  writeSettings(app.getPath('userData'), { cliDeclined: '' })
+  writeSettings(app.getPath('userData'), { cliDeclined: '', cliNote: '' })
   const r = { path: dest, viaPath, admin, runs: cliExe(), replaced: st.state === 'other' ? st.runs : null, fallback: !viaPath && dest === places[1], reference: false }
   if (!quiet) { r.reference = await cliInstalledDialog(r) }
   return r
@@ -1030,7 +1044,7 @@ async function cliUninstall() {
     else if (process.platform === 'darwin') { try { await asAdmin(`rm -f ${shQuote(p)}`) } catch (e) { if (e.cancelled) return { cancelled: true }; throw e } }
     else throw new Error(`Package Lab can’t remove ${p}.`)
   }
-  if (useReg) { const dir = winPathDir(); if (dir) winSetPath(pathWithout(winUserPath(), dir)) }
+  if (useReg) { const cur = winUserPath(), dir = winPathEntry(cur)?.dir; if (dir) winSetPath(pathWithout(cur, dir)) }
   return { removed: places }
 }
 // At launch (D8): a command that runs another copy follows this one, if Settings says so. On the Mac an update that needs the administrator password is asked about first.
@@ -1047,8 +1061,12 @@ async function keepCommand() {
   try {
     const r = await cliInstall({ quiet: true })
     if (r.cancelled) return void writeSettings(app.getPath('userData'), { cliDeclined: version })
-    new Notification({ title: 'Package Lab', body: `The package-lab command now runs this copy of Package Lab (${cliExe()}). It ran ${r.replaced}. You can turn this off in Settings.` }).show()
-  } catch (e) { console.error(e) }
+    // A toast may not show for an unsigned portable app on Windows, so Settings › Command line says it too (cliNote).
+    const body = `The package-lab command now runs this copy of Package Lab (${cliExe()}). It ran ${r.replaced}. You can turn this off in Settings.`
+    writeSettings(app.getPath('userData'), { cliNote: body }); new Notification({ title: 'Package Lab', body }).show()
+  } catch (e) {   // don't ask or fail silently again every launch: Settings shows why
+    console.error(e); writeSettings(app.getPath('userData'), { cliDeclined: version, cliNote: `Couldn’t point the package-lab command at this copy: ${e.message}` })
+  }
 }
 
 const practiceDir = () => join(app.getPath('userData'), 'practice')
@@ -1080,18 +1098,21 @@ const IN_USE = `Package Lab is already open, and only one copy can use its data 
 Either:
   • start the web interface from the app: File › Web Interface › Start (or the Package Lab icon in the menu bar / notification area), then run  package-lab serve --url  to print its address; or
   • quit Package Lab (Mac: Package Lab › Quit, ⌘Q. Windows: Package Lab › Exit, or right-click the notification-area icon › Quit) and run  package-lab serve  again.`
+// A headless serve keeps the lock too, so the app (or another serve) opened beside it is caught. Opening the app then hands over to it (below).
 if ((WINDOW || SERVE) && !app.requestSingleInstanceLock()) { if (SERVE) console.error(IN_USE); app.exit(SERVE ? 1 : 0) }
-// A headless serve only checks: it doesn't hold the lock (a second serve is caught by its port, and the app may open beside it as before).
-else if (!WINDOW && SERVE) app.releaseSingleInstanceLock()
-if (WINDOW) {
-  app.on('second-instance', (_e, args) => {
-    const zip = args.find(a => /\.zip$/i.test(a) && !a.startsWith('--'))
-    if (!ui) createWindow()
-    if (zip) openPath(zip)
-    if (ui.isMinimized()) ui.restore()
-    ui.show(); ui.focus()
-  })
-}
+app.on('second-instance', (_e, args) => {
+  if (args.some(a => /^--(serve|run)(=|$)/.test(a))) return   // `package-lab serve` beside us prints IN_USE and exits: no window for that
+  const zip = args.find(a => /\.zip$/i.test(a) && !a.startsWith('--'))
+  if (!WINDOW) {   // headless serve, and the app is opened: this process becomes the desktop app, with the web interface still running
+    WINDOW = true; SHOW_RUNS = true; app.dock?.show()
+    if (zip) pendingOpen = zip
+    buildMenu(); buildTray(); createWindow(); return
+  }
+  if (!ui) createWindow()
+  if (zip) openPath(zip)
+  if (ui.isMinimized()) ui.restore()
+  ui.show(); ui.focus()
+})
 
 // The system accent colour as #rrggbb ('' where the platform has none). The window asks for it, and hears when it changes.
 const accent = () => { try { const c = systemPreferences.getAccentColor(); return /^[0-9a-f]{6}/i.test(c) ? '#' + c.slice(0, 6) : '' } catch { return '' } }
@@ -1123,7 +1144,7 @@ function createWindow() {
     live.setUi(false); ui = null
     if (!web && process.platform !== 'darwin') app.quit()
     // Windows: the web interface keeps the app running in the notification area; say so once (the Mac keeps it in the Dock).
-    else if (web && process.platform === 'win32' && !noticed) { noticed = true; new Notification({ title: 'Package Lab', body: 'Package Lab is still running the web interface. Use its notification-area icon to open it or quit.' }).show() }
+    else if (web && process.platform === 'win32' && !noticed) { noticed = true; const body = 'Package Lab is still running the web interface. Use its notification-area icon to open it or quit.'; new Notification({ title: 'Package Lab', body }).show(); tray?.displayBalloon({ title: 'Package Lab', content: body }) }   // the balloon, for when a toast doesn't show
   })
   ui.webContents.once('did-finish-load', () => { if (pendingOpen) { openPath(pendingOpen); pendingOpen = null } })
 }

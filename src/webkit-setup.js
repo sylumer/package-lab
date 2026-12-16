@@ -61,6 +61,10 @@ export async function download({ fetchFn = fetch, onProgress = () => {}, pin = P
   return buf
 }
 
+// Windows won't delete or rename a folder a running program holds open (a WebKit run, a virus scanner): say so plainly instead of EBUSY.
+export const inUse = (e, what) => ['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e?.code) ? new Error(`Windows says ${what} is in use (a WebKit run, or another program, has it open). Stop any WebKit run, close whatever has it open, and try again.`) : e
+export function guarded(what, fn) { try { return fn() } catch (e) { throw inUse(e, what) } }
+
 // Unpack the tarball into lib (replacing what was there).
 export function unpack(tgz, lib) {
   const files = untar(gunzipSync(tgz, { maxOutputLength: MAX_TAR })), tmp = lib + '.new', root = resolve(tmp) + sep
@@ -70,7 +74,7 @@ export function unpack(tgz, lib) {
     if (!to.startsWith(root)) throw new Error(`The archive holds an unsafe path (${JSON.stringify(name)}), so it wasn’t used.`)
     mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, data)
   }
-  rmSync(lib, { recursive: true, force: true }); renameSync(tmp, lib)
+  guarded('Playwright’s folder', () => { rmSync(lib, { recursive: true, force: true }); renameSync(tmp, lib) })
 }
 
 // Playwright's own installer for WebKit, run as Node (this binary is Electron in the app: ELECTRON_RUN_AS_NODE), with its
@@ -115,7 +119,7 @@ export function status(data) {
 // Take it all away (the library and WebKit): the space comes back.
 export function remove(data) {
   if (busy) throw new Error('WebKit setup is running: wait for it to finish.')
-  rmSync(paths(data).dir, { recursive: true, force: true })
+  guarded('WebKit’s folder', () => rmSync(paths(data).dir, { recursive: true, force: true }))
   return status(data)
 }
 

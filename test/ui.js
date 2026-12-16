@@ -3,7 +3,7 @@
 // later work packages and scripts/screenshots.js can drive the same window. The app keeps its data in a temp folder.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, symlinkSync, unlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -227,6 +227,13 @@ async function checks() {
   await win.waitForFunction(() => /didn’t install/.test(document.getElementById('set-status').textContent))   // the refusal, in the dialog's status line
   assert.equal(readFileSync(cmd, 'utf8'), 'someone else\'s\n', 'command line: and left as it was')
   rmSync(cmd)
+  if (process.platform !== 'win32') {   // a dangling symlink is something there: occupied, never overwritten
+    symlinkSync(join(cliDir(), 'nowhere'), cmd)
+    await win.getByRole('button', { name: 'Install', exact: true }).click()
+    await win.waitForFunction(() => /didn’t install/.test(document.getElementById('set-status').textContent))
+    assert.ok(lstatSync(cmd).isSymbolicLink(), 'command line: a dangling symlink is left alone, not overwritten')
+    unlinkSync(cmd)
+  }
   await win.getByRole('button', { name: 'Install', exact: true }).click()
   await win.waitForFunction(() => /runs this copy/.test(document.getElementById('cli-state').textContent))
   assert.ok((await cliState()).startsWith('Installed at ') && (await cliState()).includes(cmd), 'command line: it says where it went')
@@ -239,6 +246,10 @@ async function checks() {
   await win.getByRole('checkbox', { name: 'Keep the command line pointing at this copy' }).uncheck()
   assert.equal(await win.evaluate(() => lab.invoke('settings')).then(s => s.keepCli), false, 'command line: turning the checkbox off is kept')
   await win.getByRole('checkbox', { name: 'Keep the command line pointing at this copy' }).check()
+  // What the launch-time update did (or why it failed) is shown in the section (a toast may not appear on Windows).
+  const sf = join(dir(), 'data', 'settings.json'); writeFileSync(sf, JSON.stringify({ ...JSON.parse(readFileSync(sf, 'utf8')), cliNote: 'Couldn’t point the package-lab command at this copy: test' }))
+  await win.keyboard.press('Escape'); await win.locator('#settings:not([open])').waitFor({ state: 'attached' }); await menu('Settings…'); await win.locator('#settings[open]').waitFor()
+  assert.equal(await win.locator('#cli-note').innerText(), 'Couldn’t point the package-lab command at this copy: test', 'command line: the last launch-time action is shown')
   await win.getByRole('button', { name: 'Uninstall' }).click()
   await win.waitForFunction(() => document.getElementById('cli-state').textContent === 'Not installed.')
   assert.ok(!existsSync(cmd), 'command line: Uninstall removes it')
@@ -342,6 +353,7 @@ async function checks() {
   assert.deepEqual(await longTitles(win), [], 'no title attribute is longer than 100 characters')
   assert.deepEqual(errors, [], 'no uncaught errors in the window')
   await webMenuChecks()
+  await serveThenOpen()
   await themeChecks()
   await webChecks()
   console.log('ui: web toolbar ok')
@@ -417,12 +429,22 @@ async function webMenuChecks() {
   assert.equal(res.error, null, 'network: a running web interface restarts with the change')
   assert.equal((await fetch((await trayNow()).tooltip.replace('Web interface on: ', '').replace(/\/\/[^:/]+:/, '//127.0.0.1:'), { redirect: 'manual' })).status, 302, 'network: and still answers')   // by the loopback address: the LAN one can sit behind a firewall prompt
   assert.ok(before.icon === 'on' && (await trayNow()).icon === 'on', 'network: it stays on')
+  // Only a port or network change moves the server (and only if it differs from where it runs): a theme or autoStart change leaves one started elsewhere
+  // (--serve=<port>, --host) alone. Here the saved port is changed behind its back to stand in for that.
+  const here = (await trayNow()).tooltip, other = await freePort(), sf = join(dir(), 'data', 'settings.json')
+  writeFileSync(sf, JSON.stringify({ ...JSON.parse(readFileSync(sf, 'utf8')), port: other }))
+  await set({ theme: 'light' }); await set({ autoStart: false }); await set({ theme: 'system' })
+  assert.equal((await trayNow()).tooltip, here, 'settings: a theme or autoStart change does not restart the web interface')
+  await set({ port: other })
+  assert.ok((await trayNow()).tooltip.endsWith(':' + other + '/') || (await trayNow()).tooltip.includes(':' + other), 'settings: a port change does move it')
   await set({ network: false }); await menu('Stop', 'File'); await win.locator('#web-on').waitFor({ state: 'hidden' })
   // The command line can't start beside the app: exit 1 with the reason (D7). Same data folder, so the same lock.
+  const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
   const cli = spawn(electron, [root, '--serve=0', '--no-window'], { env: { ...process.env, PACKAGE_LAB_DATA: join(dir(), 'data') }, stdio: ['ignore', 'ignore', 'pipe'] })
   let err = ''; cli.stderr.on('data', d => { err += d })
   const code = await new Promise(r => cli.once('exit', r))
   assert.equal(code, 1, 'serve beside the app: exits 1')
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), windows, 'serve beside the app: the app opens no window for it')
   assert.ok(/already open[\s\S]*File › Web Interface › Start[\s\S]*serve --url[\s\S]*Quit/.test(err), 'serve beside the app: says why and what to do')
   // Start when Package Lab opens (D5): on at the next launch, with a dialog if its port is taken.
   await set({ autoStart: true }); await start()
@@ -430,6 +452,24 @@ async function webMenuChecks() {
   assert.equal((await trayNow()).icon, 'on', 'auto start: the web interface is on after a launch')
   await win.evaluate(() => lab.invoke('settings-set', { autoStart: false }))
   console.log('ui: web interface menu ok')
+}
+
+// A headless `serve` keeps the single-instance lock: another serve is refused, and opening the app hands over to it, so it becomes the desktop app (window,
+// status icon) with the web interface still on.
+async function serveThenOpen() {
+  const env = { ...process.env, PACKAGE_LAB_DATA: join(dir(), 'serve-data'), PACKAGE_LAB_CLI_DIR: cliDir() }, count = a => a.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+  const head = await _electron.launch({ args: [root, '--serve=0', '--no-window'], env })
+  try {
+    assert.equal(await count(head), 0, 'serve, then the app: a headless serve has no window')
+    const again = spawn(electron, [root, '--serve=0', '--no-window'], { env, stdio: ['ignore', 'ignore', 'pipe'] }); let err = ''; again.stderr.on('data', d => { err += d })
+    assert.equal(await new Promise(r => again.once('exit', r)), 1, 'serve, then serve: the second exits 1'); assert.match(err, /already open/, 'serve, then serve: and says why')
+    await new Promise(r => setTimeout(r, 500)); assert.equal(await count(head), 0, 'serve, then serve: no window opens for it')
+    const second = spawn(electron, [root], { env, stdio: 'ignore' })
+    assert.equal(await new Promise(r => second.once('exit', r)), 0, 'serve, then the app: the second app exits quietly')
+    await until(async () => await count(head) === 1, 'the headless serve becomes the app')
+    assert.equal(await head.evaluate(() => globalThis.__plTray?.icon), 'on', 'serve, then the app: it has the status icon, with the web interface still on')
+  } finally { await head.close().catch(() => {}) }
+  console.log('ui: serve then app ok')
 }
 
 // Appearance (E3.4): the choice in Settings sets data-theme and nativeTheme.themeSource at once, is still there after a restart, and never reaches a

@@ -14,7 +14,7 @@ export function readSettings(dir) {
   let s = {}; try { s = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) ?? {} } catch { /* defaults */ }
   // network: listen on every interface, not just this computer (D4). networkWarned: the first-use warning has been shown. Both off by default, like autoStart (D5).
   return { port: validPort(s.port) ? s.port : DEFAULT_PORT, theme: validTheme(s.theme) ? s.theme : 'system', network: s.network === true, autoStart: s.autoStart === true, networkWarned: s.networkWarned === true,
-    keepCli: s.keepCli !== false, cliDeclined: typeof s.cliDeclined === 'string' ? s.cliDeclined : '' }   // keepCli: keep the command line pointing at this copy (D8); cliDeclined: the version whose update the user cancelled
+    keepCli: s.keepCli !== false, cliDeclined: typeof s.cliDeclined === 'string' ? s.cliDeclined : '', cliNote: typeof s.cliNote === 'string' ? s.cliNote : '' }   // cliNote: what the launch-time update last did (or why it failed), shown in Settings; keepCli: keep the command line pointing at this copy (D8); cliDeclined: the version whose update the user cancelled
 }
 
 export function writeSettings(dir, patch) {
@@ -23,6 +23,7 @@ export function writeSettings(dir, patch) {
   for (const k of Object.keys(FLAGS)) if (patch[k] !== undefined && typeof patch[k] !== 'boolean') throw new Error(`${FLAGS[k]} must be true or false.`)
   if (patch.keepCli !== undefined && typeof patch.keepCli !== 'boolean') throw new Error('Keep the command line up to date is on or off.')
   if (patch.cliDeclined !== undefined && typeof patch.cliDeclined !== 'string') throw new Error('The declined version is a version number.')
+  if (patch.cliNote !== undefined && typeof patch.cliNote !== 'string') throw new Error('The command line note is text.')
   const s = { ...readSettings(dir), ...patch }
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'settings.json'), JSON.stringify(s, null, 2) + '\n')

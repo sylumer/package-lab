@@ -39,6 +39,16 @@ jobs:
           $out = & ./test/windows/packaged-cli.ps1 -App (Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}") -Kit (Resolve-Path kit)
           $out
           if ($out -match 'FAIL') { exit 1 }
+      # The wrapper from a folder whose name cmd can't read in its own code page (é, CJK): chcp 65001 in package-lab.cmd.
+      - name: Command line from a non-ASCII folder
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Pâckage Lab 試験'
+          Copy-Item -Recurse "dist/Package Lab-win32-${{ matrix.arch }}" $dest
+          $o = cmd /v:on /c "`"$dest\package-lab.cmd`" --version & echo CMDEXIT=!ERRORLEVEL!" 2>&1 | Out-String
+          $o
+          if ($o -notmatch '\d+\.\d+\.\d+' -or $o -notmatch 'CMDEXIT=0') { exit 1 }
+          & "$dest\package-lab.cmd" analyze (Join-Path (Resolve-Path kit) '02-blank-page.zip') --strict; if ($LASTEXITCODE -ne 1) { "exit $LASTEXITCODE"; exit 1 }
       # WebKit set up from the packaged app, as a user would (W1), then a WebKit run. The data folder is a fresh one.
       - name: WebKit from the packaged app
         shell: pwsh

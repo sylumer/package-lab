@@ -717,6 +717,7 @@ $('set-cli').hidden = !!lab.web
 const cliShow = async () => {
   const c = await lab.invoke('cli-status')
   $('cli-state').textContent = c.text; $('cli-keep').checked = c.keep
+  $('cli-note').textContent = c.note ?? ''; $('cli-note').hidden = !c.note   // what the launch-time update last did, or why it failed
   $('cli-install').hidden = c.state === 'this'; $('cli-install').textContent = c.state === 'other' ? 'Update' : 'Install'; $('cli-uninstall').hidden = c.state === 'none'
 }
 async function cliDo(name) {

@@ -16,7 +16,10 @@ export const macWrapper = (exe, script) => `#!/bin/sh\n# ${NOTE('app')}\nELECTRO
 
 // Windows (.cmd, CRLF): inside double quotes & and ^ are literal; only % needs doubling (the batch parser expands it). A path can't hold a quote.
 export const cmdQuote = s => `"${s.replace(/%/g, '%%')}"`
-const winText = (exe, script) => ['@echo off', `rem ${NOTE('folder')}`, 'setlocal', 'set ELECTRON_RUN_AS_NODE=1', `${exe} ${script} %*`, 'exit /b %ERRORLEVEL%', ''].join('\r\n')
+// cmd reads a batch file in the OEM code page, so a path with é or CJK would break: switch to UTF-8 (65001) for the run, and put the old page back after (the for /f
+// reads "Active code page: 437"; a localised label still ends in the number). The file is written as UTF-8 (src/main.js). Line 2 stays the marker.
+const winText = (exe, script) => ['@echo off', `rem ${NOTE('folder')}`, 'setlocal', 'set "PL_CP="', 'for /f "tokens=2 delims=:." %%a in (\'chcp\') do set "PL_CP=%%a"', '@chcp 65001 >nul', 'set ELECTRON_RUN_AS_NODE=1',
+  `${exe} ${script} %*`, 'set PL_RC=%ERRORLEVEL%', 'if defined PL_CP @chcp %PL_CP% >nul', 'exit /b %PL_RC%', ''].join('\r\n')
 export const winWrapper = (exe, script) => winText(cmdQuote(exe), cmdQuote(script))
 // The one in the zip, beside Package Lab.exe: relative to itself, so it works from the unzipped folder with no install.
 export const winRelativeWrapper = () => winText('"%~dp0Package Lab.exe"', '"%~dp0resources\\app\\bin\\package-lab.js"')
@@ -96,8 +99,17 @@ export function statusText(s) {
 export const REG_KEY = 'HKCU\\Environment'
 export const regQueryArgs = ['query', REG_KEY, '/v', 'Path']
 export const regAddArgs = value => ['add', REG_KEY, '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', value, '/f']
-// The value out of `reg query`'s text, or '' when there is no user PATH yet.
-export const parseRegQuery = out => /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/im.exec(String(out))?.[1] ?? ''
+// The value out of `reg query`'s text, or null when the text has no Path line.
+export const parseRegQuery = out => /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/im.exec(String(out))?.[1] ?? null
+// The user PATH from what `reg query ... /v Path` did ({ status, out }, stdout and stderr together), and when it failed a listing of the whole key. '' only when
+// the Path value is really absent (the key lists, without one; or the English "unable to find"): then adding to it loses nothing. Anything else throws, so
+// a failed read is never taken for an empty PATH and written back over the user's entries.
+export function userPathFrom(q, listing) {
+  const v = parseRegQuery(q.out)
+  if (q.status === 0 && v !== null) return v
+  if (q.status !== 0 && (/unable to find/i.test(q.out) || (listing?.status === 0 && /HKEY_CURRENT_USER/i.test(listing.out) && parseRegQuery(listing.out) === null))) return ''
+  throw new Error('Package Lab couldn’t read your user PATH, so it left the PATH alone and changed nothing.')
+}
 const same = (a, b) => a.replace(/\\+$/, '').toLowerCase() === b.replace(/\\+$/, '').toLowerCase()
 export const pathEntries = value => value.split(';').filter(Boolean)
 export const pathHas = (value, dir) => pathEntries(value).some(e => same(e, dir))
