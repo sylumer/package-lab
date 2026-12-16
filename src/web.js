@@ -14,14 +14,18 @@ import { networkInterfaces } from 'node:os'
 import { DEFAULT_PORT } from './settings.js'
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
-const DESKTOP_ONLY = new Set(['open-package', 'open-path', 'open-run', 'export-fixed', 'export-report', 'compare-packages', 'check-folder', 'open-batch-row', 'settings', 'settings-set', 'live-watch', 'macro-export', 'macro-import', 'open-guide', 'practice-folder']) // they open file dialogs or open packages on the Mac
+const DESKTOP_ONLY = new Set(['open-package', 'open-path', 'open-run', 'export-fixed', 'export-report', 'compare-packages', 'check-folder', 'open-batch-row', 'settings', 'settings-set', 'live-watch', 'web-copy', 'macro-export', 'macro-import', 'open-guide', 'practice-folder']) // they open file dialogs or open packages on the Mac
 const MAX_UPLOAD = 1024 ** 3, MAX_JSON = 20 * 1024 ** 2
 
 export function token(dataDir) {
   const file = join(dataDir, 'web-token')
   try { const t = readFileSync(file, 'utf8').trim(); if (/^[0-9a-f]{32,}$/.test(t)) return t } catch { /* first run */ }
+  return resetToken(dataDir)
+}
+// A new token: every address and cookie made from the old one stops working once the server restarts (it reads the token at start).
+export function resetToken(dataDir) {
   const t = randomBytes(24).toString('hex')
-  writeFileSync(file, t, { mode: 0o600 })
+  writeFileSync(join(dataDir, 'web-token'), t, { mode: 0o600 })
   return t
 }
 
@@ -97,7 +101,7 @@ export function startWeb({ host = '127.0.0.1', port = DEFAULT_PORT, uiDir, dataD
       const shown = host === '0.0.0.0' || host === '::' ? lanAddress() ?? 'localhost' : host
       const url = `http://${shown.includes(':') ? `[${shown}]` : shown}:${server.address().port}/?token=${secret}`
       const write = (set, channel, data) => { const msg = `event: ${channel}\ndata: ${JSON.stringify(data)}\n\n`; for (const r of set) r.write(msg) }
-      resolve({ url, server, broadcast: (channel, data) => write(events, channel, data), broadcastLive: frame => write(liveClients, 'frame', frame), close: () => server.close() })
+      resolve({ url, server, broadcast: (channel, data) => write(events, channel, data), broadcastLive: frame => write(liveClients, 'frame', frame), close: () => new Promise(r => { server.close(r); server.closeAllConnections() }) })   // the event streams would otherwise keep it open
     })
   })
 }

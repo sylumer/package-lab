@@ -20,6 +20,7 @@ import { bootGraph, resolveRef } from '../src/bootpath.js'
 import { renderReport, verdict, runVerdict, timelineHtml, experimentHtml } from '../src/report.js'
 import { COMMANDS, zshCompletion } from '../src/completion.js'
 import { DEFAULT_PORT, validPort, validTheme, readSettings, writeSettings } from '../src/settings.js'
+import { token, resetToken } from '../src/web.js'
 import { OPEN, CHECK, RUN, EXPERIMENT, FIX, BATCH, WEB } from '../scripts/alfred-scripts.js'
 import { redactRun, kept } from '../src/redact.js'
 import { timelineModel, timelineView } from '../src/timeline.js'
@@ -1624,11 +1625,11 @@ console.log('redact: unit ok')
 console.log('completion and experiment report: unit ok')
 {
   const d = mkdtempSync(join(tmpdir(), 'pl-settings-'))
-  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system' }, 'settings: defaults with no file')
+  assert.deepEqual(readSettings(join(d, 'none')), { port: DEFAULT_PORT, theme: 'system', network: false, autoStart: false, networkWarned: false }, 'settings: defaults with no file (the web interface is local only, and off at start)')
   writeFileSync(join(d, 'settings.json'), '{nope'); assert.equal(readSettings(d).port, 4880, 'settings: corrupt JSON falls back')
   writeFileSync(join(d, 'settings.json'), '{"port":80}'); assert.equal(readSettings(d).port, 4880, 'settings: an invalid saved port falls back')
   for (const bad of [80, 70000, 'abc', 4880.5]) { assert.ok(!validPort(bad)); assert.throws(() => writeSettings(d, { port: bad }), /1024 to 65535/, 'settings: rejects ' + bad) }
-  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system' }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system' }, 'settings: round trip')
+  assert.deepEqual(writeSettings(join(d, 'sub'), { port: 5123 }), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false }); assert.deepEqual(readSettings(join(d, 'sub')), { port: 5123, theme: 'system', network: false, autoStart: false, networkWarned: false }, 'settings: round trip')
   // The appearance (E3.4): system, light or dark; anything else reads as system and is refused on write.
   writeFileSync(join(d, 'settings.json'), '{"theme":"dark"}'); assert.equal(readSettings(d).theme, 'dark', 'settings: a saved theme is read')
   writeFileSync(join(d, 'settings.json'), '{"theme":"blue"}'); assert.equal(readSettings(d).theme, 'system', 'settings: an invalid saved theme falls back')
@@ -1637,6 +1638,15 @@ console.log('completion and experiment report: unit ok')
   assert.deepEqual(media(true), [{ name: 'prefers-color-scheme', value: 'dark' }], 'recorder: dark is pinned'); assert.equal(media(false)[0].value, 'light', 'recorder: light is pinned'); assert.deepEqual(media(undefined), [], 'recorder: system leaves it alone')
   assert.throws(() => writeSettings(d, { theme: 'blue' }), /system, light or dark/, 'settings: rejects a theme that is not one of the three')
   assert.equal(writeSettings(join(d, 'sub'), { theme: 'light' }).port, 5123, 'settings: a theme change keeps the port')
+  // The web interface's options (D4, D5): true or false only; anything else reads as off and is refused on write; a change keeps the rest.
+  writeFileSync(join(d, 'settings.json'), '{"network":"yes","autoStart":1,"networkWarned":null}'); assert.deepEqual([readSettings(d).network, readSettings(d).autoStart, readSettings(d).networkWarned], [false, false, false], 'settings: a saved flag that is not true reads as off')
+  for (const k of ['network', 'autoStart', 'networkWarned']) assert.throws(() => writeSettings(d, { [k]: 'yes' }), /true or false/, 'settings: rejects a non-boolean ' + k)
+  const on = writeSettings(join(d, 'sub'), { network: true, autoStart: true, networkWarned: true }); assert.deepEqual([on.network, on.autoStart, on.networkWarned, on.port, on.theme], [true, true, true, 5123, 'light'], 'settings: the flags are saved and the rest kept')
+  assert.equal(writeSettings(join(d, 'sub'), { port: 5200 }).network, true, 'settings: a port change keeps the flags')
+  // resetToken (web.js): a new token each time, kept in web-token, which token() then returns.
+  const t1 = token(d), t2 = resetToken(d), t3 = resetToken(d)
+  assert.ok(/^[0-9a-f]{48}$/.test(t1) && t2 !== t1 && t3 !== t2, 'resetToken: a new 48-digit hex token each time')
+  assert.equal(token(d), t3, 'resetToken: token() returns the latest'); assert.equal(readFileSync(join(d, 'web-token'), 'utf8').trim(), t3, 'resetToken: it is kept in web-token')
   rmSync(d, { recursive: true })
 }
 console.log('settings: unit ok')

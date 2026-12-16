@@ -7,9 +7,10 @@
 //   <file.zip>           open this package in the window
 //   --run=<job.json>     headless: launch one item, wait, write the run to job.out, quit (used by bin/package-lab.js)
 //   --serve[=port]       start the web interface (default: the port in Settings, 4880 unless changed); --host=<address> (default 127.0.0.1)
+//                        (the desktop app also starts and stops it from File › Web Interface, the status icon and Settings)
 //   --no-window          no desktop window (with --serve: a server only)
 //   --show-runs          with --no-window: show the content windows anyway
-import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, shell, systemPreferences, nativeTheme } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, Tray, Notification, clipboard, nativeImage, shell, systemPreferences, nativeTheme } from 'electron'
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -24,7 +25,7 @@ import { compare } from './diff.js'
 import { staticFindings, compareFindings, sortFindings, runFindings, launchFindings } from './rules.js'
 import { bootGraph, bootRun } from './bootpath.js'
 import { runCounts, milestones as stepsReached } from './milestones.js'
-import { startWeb } from './web.js'
+import { startWeb, resetToken } from './web.js'
 import { DEFAULT_PORT, readSettings, writeSettings } from './settings.js'
 import { DOCS, GUIDE, inlineImages } from './docs.js'
 import { buildKit, KIT } from './practice.js'
@@ -70,7 +71,7 @@ else { const exeDir = dirname(process.execPath), isDir = p => { try { return sta
 // The window's own icon off the Mac (the .exe carries one too); the Windows build keeps build/icon.ico for it.
 const WIN_ICON = process.platform === 'darwin' || !existsSync(join(import.meta.dirname, '..', 'build', 'icon.ico')) ? {} : { icon: join(import.meta.dirname, '..', 'build', 'icon.ico') }
 
-let ui = null, guideWin = null, web = null, pkg = null, config = {}, active = null, nextId = 1
+let ui = null, guideWin = null, web = null, webOpts = null, tray = null, pkg = null, config = {}, active = null, nextId = 1
 let served = null   // the files the running content is served from: the package's, with any overrides on top
 let pkgHeaders = {} // the run's LMS profile's headers on package files: its own, and its CSP
 let lrs = null      // a cmi5 or Tin Can run's LRS (src/lrs.js): served at lab://run/__lrs/, and recorded in the trace
@@ -694,10 +695,23 @@ function macroPath(name) {
 }
 const handlers = {
   settings: () => ({ ...readSettings(app.getPath('userData')), defaults: { port: DEFAULT_PORT }, path: join(app.getPath('userData'), 'settings.json') }),
-  'settings-set': async ({ port, theme }) => {   // either one alone is fine: the appearance applies at once (E3.4), the port when the web interface next starts
-    const settings = writeSettings(app.getPath('userData'), { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }) })
-    applyTheme(); return { settings, free: await portFree(settings.port) }
+  // Any of them alone is fine: the appearance applies at once (E3.4); the port and network access restart the web interface if it is on (error: why it didn't come back).
+  'settings-set': async ({ port, theme, network, autoStart }) => {
+    const dir = app.getPath('userData')
+    // The first time network access is turned on, the warning comes first; Cancel leaves it off (D4).
+    if (network === true && !readSettings(dir).network && !readSettings(dir).networkWarned) {
+      const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'warning', message: 'Allow other devices on this network?', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1,
+        detail: 'Anyone on your network who has the web interface’s address can use Package Lab, and can run courses on this computer. Share the address only with people you trust.\n\nmacOS or Windows may ask whether to allow incoming connections: choose Allow, or other devices can’t reach it.' })
+      if (response !== 0) return { settings: readSettings(dir), free: true }
+      network = true; writeSettings(dir, { networkWarned: true })
+    }
+    const settings = writeSettings(dir, { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }), ...(network !== undefined && { network }), ...(autoStart !== undefined && { autoStart }) })
+    applyTheme()
+    let error = null
+    if (web && (webOptions().host !== webOpts.host || settings.port !== webOpts.port)) try { await restartWebInterface() } catch (e) { error = webError(e, settings.port) }
+    return { settings, free: await portFree(settings.port), error }
   },
+  'web-copy': () => { if (web) clipboard.writeText(web.url) },   // the toolbar's Web on indicator (desktop only: web.js DESKTOP_ONLY)
   docs: () => DOCS,
   guide: () => GUIDE,
   doc: ({ name }) => {   // name comes from a browser in the web interface: only the bundled docs. Their PNG images come inline (docs.js inlineImages).
@@ -945,8 +959,15 @@ function openPath(p) {
 // macOS hands files to the app this way (Finder's Open With, `open -a`, Alfred), before or after it's ready.
 app.on('open-file', (e, p) => { e.preventDefault(); if (app.isReady() && (ui || web)) openPath(p); else pendingOpen = p })
 
+// D7: one Package Lab shares one data folder. A second desktop window just brings the first forward (exit 0); `serve` is told why it can't run (exit 1).
+const IN_USE = `Package Lab is already open, and only one copy can use its data folder at a time.
+Either:
+  • start the web interface from the app: File › Web Interface › Start (or the Package Lab icon in the menu bar / notification area), then run  package-lab serve --url  to print its address; or
+  • quit Package Lab (Mac: Package Lab › Quit, ⌘Q. Windows: Package Lab › Exit, or right-click the notification-area icon › Quit) and run  package-lab serve  again.`
+if ((WINDOW || SERVE) && !app.requestSingleInstanceLock()) { if (SERVE) console.error(IN_USE); app.exit(SERVE ? 1 : 0) }
+// A headless serve only checks: it doesn't hold the lock (a second serve is caught by its port, and the app may open beside it as before).
+else if (!WINDOW && SERVE) app.releaseSingleInstanceLock()
 if (WINDOW) {
-  if (!app.requestSingleInstanceLock()) app.exit(0)
   app.on('second-instance', (_e, args) => {
     const zip = args.find(a => /\.zip$/i.test(a) && !a.startsWith('--'))
     if (!ui) createWindow()
@@ -974,6 +995,7 @@ function applyTheme() {
 if (process.platform === 'darwin') systemPreferences.subscribeNotification('AppleInterfaceThemeChangedNotification', () => setTimeout(syncCourseTheme, 200))
 // macOS only: the toolbar is the title bar (E2.1), with the traffic lights inset and the sidebar's translucency showing the desktop.
 const MAC_WINDOW = process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 14 }, vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' } : {}
+let noticed = false   // the close notification, once a session
 function createWindow() {
   ui = new BrowserWindow({ width: 1400, height: 900, title: 'Package Lab', ...MAC_WINDOW, ...WIN_ICON, webPreferences: { preload: join(import.meta.dirname, 'preload.cjs'), contextIsolation: true, sandbox: true } })
   ui.loadFile(join(import.meta.dirname, 'ui', 'index.html'))
@@ -981,7 +1003,12 @@ function createWindow() {
   ui.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' } })
   ui.webContents.on('will-navigate', (e, url) => { if (url === ui.webContents.getURL()) return; e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url) })
   ui.webContents.on('did-start-navigation', (_e, _url, _inPlace, isMainFrame) => { if (isMainFrame) live.setUi(false) })   // a reload sends no live-watch off
-  ui.on('closed', () => { live.setUi(false); ui = null; if (!web && process.platform !== 'darwin') app.quit() })
+  ui.on('closed', () => {
+    live.setUi(false); ui = null
+    if (!web && process.platform !== 'darwin') app.quit()
+    // Windows: the web interface keeps the app running in the notification area; say so once (the Mac keeps it in the Dock).
+    else if (web && process.platform === 'win32' && !noticed) { noticed = true; new Notification({ title: 'Package Lab', body: 'Package Lab is still running the web interface. Use its notification-area icon to open it or quit.' }).show() }
+  })
   ui.webContents.once('did-finish-load', () => { if (pendingOpen) { openPath(pendingOpen); pendingOpen = null } })
 }
 
@@ -1001,6 +1028,77 @@ async function checkForUpdates() {
   } catch (e) { dialog.showMessageBox(win, { type: 'warning', message: 'Couldn’t check for updates.', detail: `${e.message}\n\nThe latest release is always at ${RELEASES}`, buttons: ['Open Releases Page', 'OK'], defaultId: 1 }).then(({ response }) => response === 0 && shell.openExternal(RELEASES)) }
 }
 
+// ---- The web interface, started and stopped from --serve, File › Web Interface, the status icon and Settings ----
+const webOptions = () => { const s = readSettings(app.getPath('userData')); return { host: s.network ? '0.0.0.0' : '127.0.0.1', port: s.port } }
+async function startWebInterface({ host, port }) {
+  if (web) return web
+  // ponytail: two quick Starts race to the same port and the second is told it is in use; a lock if that ever shows.
+  const self = web = await startWeb({ host, port, uiDir: join(import.meta.dirname, 'ui'), dataDir: app.getPath('userData'), handlers, accept: role => { if (role === 'compare') { if (!pkg) throw new Error('Open a package first, then choose the one to compare it with.'); if (active || experiment) throw new Error('Stop the run first.') } },
+    upload: (name, buf, role) => role === 'compare' ? comparePackageData(name, buf) : loadPackageData(name, buf),
+    download: o => { const { zip, file, summary } = buildExport(o); if (!zip) throw new Error('Nothing to change: no autofix found anything to correct, and no file has been changed.'); return { name: file, buf: zip, summary } },
+    onLive: n => { if (web !== self) return; live.watchers += n - live.web; live.web = n; live.restart() } })   // a closed server's late disconnects don't count
+  webOpts = { host, port }
+  webChanged()
+  return web
+}
+async function stopWebInterface() {
+  const w = web
+  if (!w) return
+  web = null; webOpts = null
+  await w.close()
+  live.watchers -= live.web; live.web = 0; live.restart()
+  webChanged()
+}
+const restartWebInterface = async () => { await stopWebInterface(); await startWebInterface(webOptions()) }
+// The interfaces and menus follow the state: the toolbar's indicator hears 'web' (the run state's own channel is for runs).
+function webChanged() { emit('web', web && { url: web.url }); if (WINDOW) { buildMenu(); refreshTray() } }
+const webError = (e, port) => e.code === 'EADDRINUSE' ? `Port ${port} is already in use, so the web interface is off. Choose another port in Settings.` : `The web interface couldn’t start: ${e.message}`
+function showSettings() {
+  if (!ui) createWindow()
+  ui.show(); ui.focus()
+  const go = () => ui.webContents.send('menu', { action: 'settings' })
+  ui.webContents.getURL() && !ui.webContents.isLoading() ? go() : ui.webContents.once('did-finish-load', go)
+}
+// Start from a menu or at launch: a failure is a dialog that names the port and can open Settings.
+async function webStart() {
+  const o = webOptions()
+  try { await startWebInterface(o) } catch (e) {
+    const busy = e.code === 'EADDRINUSE'
+    const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'error', message: busy ? `Port ${o.port} is already in use.` : 'The web interface couldn’t start.', detail: busy ? 'Another program is using it. Choose another port in Settings, then start the web interface again.' : e.message,
+      buttons: busy ? ['Open Settings', 'Cancel'] : ['OK'], defaultId: 0, cancelId: busy ? 1 : 0 })
+    if (busy && response === 0) showSettings()
+  }
+}
+const webStop = () => stopWebInterface()
+const webCopy = () => { if (web) clipboard.writeText(web.url) }
+async function webReset() {
+  const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'warning', message: 'Reset the web interface’s address?', buttons: ['Reset Address', 'Cancel'], defaultId: 1, cancelId: 1,
+    detail: 'This makes a new address. Every browser that is signed in, and every saved or shared address, stops working. The web interface restarts.' })
+  if (response !== 0) return
+  resetToken(app.getPath('userData'))
+  if (web) try { await restartWebInterface() } catch (e) { dialog.showErrorBox('Package Lab', webError(e, webOpts?.port ?? webOptions().port)) }
+}
+const webItems = () => web ? [{ label: 'Stop', click: webStop }, { label: 'Copy Address', click: webCopy }, { label: 'Open in Browser', click: () => shell.openExternal(web.url) }, { label: 'Reset Address…', click: webReset }] : [{ label: 'Start', click: webStart }]
+
+// The status icon (D6). Windows: the app icon, in colour when the web interface is on and grey when off. Mac: a flask, outlined when off and filled when on, as a
+// template image so the menu bar tints it. globalThis.__plTray is for the UI test, which can't see a status icon.
+const TRAY = process.platform === 'darwin' ? { on: 'trayMacOnTemplate.png', off: 'trayMacOffTemplate.png' } : { on: 'trayWinOn.png', off: 'trayWinOff.png' }
+function showWindow() { if (!ui) createWindow(); if (ui.isMinimized()) ui.restore(); ui.show(); ui.focus() }
+function buildTray() {
+  tray = new Tray(nativeImage.createEmpty())
+  if (process.platform === 'win32') tray.on('click', showWindow)   // the Mac shows the menu on a click; Windows on a right click
+  refreshTray()
+}
+function refreshTray() {
+  if (!tray) return
+  const img = nativeImage.createFromPath(join(import.meta.dirname, '..', 'build', TRAY[web ? 'on' : 'off']))
+  const menu = Menu.buildFromTemplate([{ label: 'Open Package Lab', click: showWindow }, web ? { label: 'Stop Web Interface', click: webStop } : { label: 'Start Web Interface', click: webStart },
+    ...(web ? [{ label: 'Copy Address', click: webCopy }] : []), { type: 'separator' }, { label: 'Quit', click: () => app.quit() }])
+  if (process.platform === 'darwin') img.setTemplateImage(true)
+  tray.setImage(img); tray.setContextMenu(menu); tray.setToolTip(web ? `Web interface on: ${web.url}` : 'Web interface off')
+  globalThis.__plTray = { icon: web ? 'on' : 'off', tooltip: web ? `Web interface on: ${web.url}` : 'Web interface off', menu, size: img.getSize() }
+}
+
 function buildMenu() {
   const send = action => () => { if (ui && !ui.isDestroyed()) ui.webContents.send('menu', { action }) }
   const item = (label, accelerator, action) => ({ label, accelerator, click: send(action) })
@@ -1014,6 +1112,7 @@ function buildMenu() {
       { role: 'recentDocuments', submenu: [{ role: 'clearRecentDocuments' }] },
       item('Compare Packages…', undefined, 'compare-pkg'), item('Check a Folder…', undefined, 'check-folder'), item('Open Saved Run…', undefined, 'open-run'), item('Record a Working Copy…', undefined, 'ref'),
       { type: 'separator' }, item('Export Corrected Package…', 'CmdOrCtrl+E', 'export'),
+      { type: 'separator' }, { label: 'Web Interface', submenu: webItems() },
       { type: 'separator' }, { role: 'close' } ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [   // viewMenu's reload would take ⌘R from Run, and its DevTools ⌥⌘I from Show Inspector
@@ -1054,14 +1153,13 @@ app.whenReady().then(async () => {
   if (!WINDOW) app.dock?.hide()
   if (JOB) return headless(JOB).catch(e => { console.error(e); app.exit(1) })
   if (SERVE) {
-    const port = flagValue('serve', '') === '0' ? 0 : +flagValue('serve', '') || readSettings(app.getPath('userData')).port, host = flagValue('host', '127.0.0.1')
-    web = await startWeb({ host, port, uiDir: join(import.meta.dirname, 'ui'), dataDir: app.getPath('userData'), handlers, accept: role => { if (role === 'compare') { if (!pkg) throw new Error('Open a package first, then choose the one to compare it with.'); if (active || experiment) throw new Error('Stop the run first.') } },
-      upload: (name, buf, role) => role === 'compare' ? comparePackageData(name, buf) : loadPackageData(name, buf),
-      download: o => { const { zip, file, summary } = buildExport(o); if (!zip) throw new Error('Nothing to change: no autofix found anything to correct, and no file has been changed.'); return { name: file, buf: zip, summary } }, onLive: n => { live.watchers += n - live.web; live.web = n; live.restart() } })
+    const port = flagValue('serve', '') === '0' ? 0 : +flagValue('serve', '') || readSettings(app.getPath('userData')).port
+    await startWebInterface({ host: flagValue('host', '127.0.0.1'), port })
     console.log(`Package Lab web interface: ${web.url}`)
   }
-  if (WINDOW) createWindow()
+  if (WINDOW) { buildTray(); createWindow() }
   else if (pendingOpen) { openPath(pendingOpen); pendingOpen = null }
+  if (WINDOW && !SERVE && readSettings(app.getPath('userData')).autoStart) webStart()   // D5: a failure is a dialog (port in use), never silent
 })
 // On macOS the app stays open with no window (like other Mac apps); the Dock icon brings the window back.
 app.on('window-all-closed', () => { if (!web && !JOB && process.platform !== 'darwin') app.quit() })

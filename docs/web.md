@@ -15,9 +15,22 @@ The web interface gives you the whole app: every view, comparisons and saved run
 
 ## Starting it
 
+In the app, choose **File › Web Interface › Start** (or **Start Web Interface** from the Package Lab icon in the menu bar
+or notification area). A **Web on** button appears in the toolbar: click it to copy the address. **File › Web Interface**
+then also has Stop, Copy Address, Open in Browser and **Reset Address…**, which makes a new address and signs every
+browser out.
+
+**Settings** (⌘,) has the port, **Allow other devices on this network** (off: only this computer can use it) and **Start
+the web interface when Package Lab opens**. If the port is in use, Package Lab says so and opens Settings.
+
+From the command line:
+
 ```bash
 package-lab serve
 ```
+
+Package Lab and `serve` can't both be open: with the app open, `serve` says so and exits. Start the web interface from the
+app and run `package-lab serve --url` to print its address, or quit the app first.
 
 This prints an address like `http://127.0.0.1:4880/?token=3f9c…`. Open it in a browser. It runs until you press Ctrl-C.
 
