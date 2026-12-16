@@ -55,7 +55,7 @@ A course that works in Chrome can fail in Safari or on an iPad, and work on a de
 | **Chromium** | The browser inside Package Lab. Everything in this guide works. |
 | **WebKit (Safari's engine)** | The engine Safari uses, run through Playwright. The content runs on the same test LMS, with the same files, changed files, pins, answers, profile and storage setting. |
 
-WebKit needs Playwright, which is optional. If it isn't installed, Package Lab says so and doesn't start the run. To install it, run `npm i -D playwright && npx playwright install webkit` in the Package Lab folder. A WebKit run records what the page does: requests, console messages, errors that stop a script, and the probe's reports of API calls, lookups and what the page shows. It has no live view, no script coverage, no caught errors and no script sources, so **Trace the code** isn't available and the Code view is empty. Each WebKit run starts with empty storage. The run's label says `webkit`, and the saved run records the browser. A common cause of a course that fails only in WebKit is a script that uses something only Chrome has, like `navigator.userAgentData`; the error is in the findings, with the line.
+WebKit needs Playwright, which is optional. If it isn't installed, Package Lab says so and doesn't start the run. To set it up, choose **Set up WebKit…** (it downloads about 300 MB into Package Lab's data folder). **Settings › WebKit** shows what is installed and updates or removes it. From the command line, `package-lab webkit install`. A WebKit run records what the page does: requests, console messages, errors that stop a script, and the probe's reports of API calls, lookups and what the page shows. It has no live view, no script coverage, no caught errors and no script sources, so **Trace the code** isn't available and the Code view is empty. Each WebKit run starts with empty storage. The run's label says `webkit`, and the saved run records the browser. A common cause of a course that fails only in WebKit is a script that uses something only Chrome has, like `navigator.userAgentData`; the error is in the findings, with the line.
 
 **Device size** runs the content at a phone or tablet size:
 
@@ -105,7 +105,7 @@ The desktop app remembers these between sessions: **API**, **Profile**, **Frame 
 
 ## Appearance
 
-**Package Lab › Settings…** (⌘,) has an **Appearance** choice: **System** (the default), **Light** or **Dark**. It applies at once and is kept between sessions. System follows the Mac. The web interface has the same choice behind its **Settings** button, and keeps it in that browser only: another browser, or the Mac's own window, can use a different one.
+**Package Lab › Settings…** (⌘,) has an **Appearance** choice: **System** (the default), **Light** or **Dark**. It applies at once and is kept between sessions. System follows the Mac (on Windows, Windows' own setting). The web interface has the same choice behind its **Settings** button, and keeps it in that browser only: another browser, or the app's own window, can use a different one.
 
 The course never sees this choice. A course in a run window is shown the Mac's own appearance, so you test what a learner on this Mac would see, whichever way Package Lab looks.
 

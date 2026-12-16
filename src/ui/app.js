@@ -697,25 +697,82 @@ $('summary').onclick = () => openInspector('settings')
 let settingsDefault = 4880
 const setNote = t => { $('set-status').textContent = t }
 const setTheme = t => { if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
-const THEME_NOTE = 'System follows the Mac. Run windows always show the course the Mac’s own appearance.'
+const THEME_NOTE = isMac ? 'System follows the Mac. Run windows always show the course the Mac’s own appearance.' : 'System follows Windows. Run windows always show the course in Windows’ own appearance.'
 const showTheme = t => { setTheme(t); const r = document.querySelector(`input[name=theme][value=${t === 'light' || t === 'dark' ? t : 'system'}]`); if (r) r.checked = true }
 if (lab.web) showTheme(store.get('pl.theme')); else lab.invoke('settings').then(s => showTheme(s.theme)).catch(() => {})
 for (const r of document.querySelectorAll('input[name=theme]')) r.onchange = () => { setTheme(r.value); if (lab.web) store.set('pl.theme', r.value); else act(() => lab.invoke('settings-set', { theme: r.value })) }
 $('set-theme-note').textContent = lab.web ? 'Kept in this browser only. System follows this device.' : THEME_NOTE
-for (const id of ['set-port-row', 'set-port-help', 'set-save']) $(id).hidden = !!lab.web
+for (const id of ['set-port-row', 'set-port-help', 'set-save', 'set-network-row', 'set-network-help', 'set-autostart-row']) $(id).hidden = !!lab.web
+// The web interface's state, for the desktop window: the Web on indicator (click copies the address; the title is the address). Never shown in the web interface itself.
+const showWeb = w => { $('web-on').hidden = !w; $('web-on').title = w?.url ?? '' }
+if (!lab.web) { lab.invoke('state').then(s => showWeb(s.web)).catch(() => {}); lab.on('web', showWeb); $('web-on').onclick = () => act(async () => { await lab.invoke('web-copy'); say('Copied the web interface’s address.') }) }
 $('open-settings').hidden = !lab.web; $('open-settings').onclick = () => openSettings()
 function openSettings() {
+  wkRefresh()
   if (lab.web) { showTheme(store.get('pl.theme')); setNote(''); return $('settings').showModal() }
-  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; showTheme(s.theme); setNote(`Kept in ${s.path}`); $('settings').showModal() })
+  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; $('set-network').checked = s.network; $('set-autostart').checked = s.autoStart; showTheme(s.theme); setNote(`Kept in ${s.path}`); await cliShow(); $('settings').showModal() })
 }
+// Command line (A2, desktop only): whether `package-lab` is installed and which copy it runs; Install, Update and Uninstall do it in the main process.
+$('set-cli').hidden = !!lab.web
+const cliShow = async () => {
+  const c = await lab.invoke('cli-status')
+  $('cli-state').textContent = c.text; $('cli-keep').checked = c.keep
+  $('cli-note').textContent = c.note ?? ''; $('cli-note').hidden = !c.note   // what the launch-time update last did, or why it failed
+  $('cli-install').hidden = c.state === 'this'; $('cli-install').textContent = c.state === 'other' ? 'Update' : 'Install'; $('cli-uninstall').hidden = c.state === 'none'
+}
+async function cliDo(name) {
+  const buttons = [$('cli-install'), $('cli-uninstall')]
+  try {
+    for (const b of buttons) b.disabled = true
+    setNote(''); const r = await lab.invoke(name)
+    await cliShow(); if (r?.cancelled) setNote('Cancelled: nothing was changed.')
+    else if (r?.reference) { $('settings').close(); openDoc('cli.md') }
+  } catch (e) { setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
+  finally { for (const b of buttons) b.disabled = false }
+}
+$('cli-install').onclick = () => cliDo($('cli-install').textContent === 'Update' ? 'cli-update' : 'cli-install')
+$('cli-uninstall').onclick = () => cliDo('cli-uninstall')
+$('cli-keep').onchange = () => act(() => lab.invoke('cli-keep', { keep: $('cli-keep').checked }))
 $('set-reset').onclick = () => { $('set-port').value = settingsDefault }
+// The two checkboxes apply at once, like the appearance. Turning network access on the first time asks first (main shows the warning); Cancel leaves it off.
+for (const [id, key] of [['set-network', 'network'], ['set-autostart', 'autoStart']]) $(id).onchange = async () => {
+  try { const r = await lab.invoke('settings-set', { [key]: $(id).checked }); $(id).checked = r.settings[key]; setNote(r.error ?? '') }
+  catch (e) { $(id).checked = !$(id).checked; setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
+}
 $('set-save').onclick = async () => {
   try {
-    const { settings, free } = await lab.invoke('settings-set', { port: +$('set-port').value })
+    const { settings, free, error } = await lab.invoke('settings-set', { port: +$('set-port').value })
+    if (error) return setNote(error)
     if (!free) return setNote(`Something is already listening on port ${settings.port}; saved anyway — pick another if the web interface won’t start.`)
     $('settings').close(); say(`Saved: the web interface will use port ${settings.port}.`)
   } catch (e) { setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
 }
+// WebKit (W1): Playwright and WebKit aren't bundled. Choosing Browser › WebKit explains them and offers the set-up; Settings has the status,
+// Set up / Update and Remove. The download goes into the data folder on the Mac running Package Lab (the web interface too: it takes nothing from the page).
+const wk = { s: null, busy: false }
+const wkSay = t => { $('wk-progress').textContent = $('wk-s-progress').textContent = t }
+const wkRender = () => {
+  const s = wk.s; if (!s) return
+  $('wk-need').hidden = s.installed || $('browser').value !== 'webkit'
+  $('wk-explain').textContent = s.explain; $('wk-setup').disabled = $('wk-s-setup').disabled = $('wk-s-remove').disabled = wk.busy
+  $('wk-status').textContent = wk.busy ? 'Setting up…' : !s.installed ? 'Not set up.' : s.update ? `Set up (Playwright ${s.installed}). An update is available: ${s.pinned}.` : `Set up (Playwright ${s.installed}).`
+  $('wk-detail').textContent = s.installed ? `Kept in ${s.folder}. Remove gets the space back.` : s.explain
+  $('wk-s-setup').textContent = s.update ? 'Update WebKit…' : s.installed ? 'Set up again…' : 'Set up WebKit…'
+  $('wk-s-remove').hidden = !s.installed
+}
+const wkRefresh = () => lab.invoke('webkit-status').then(s => { wk.s = s; wkRender() }).catch(() => {})
+const wkDo = (name, ask) => {
+  if (wk.busy || (ask && !confirm(ask))) return
+  wk.busy = true; wkSay(''); wkRender()
+  lab.invoke(name).then(s => { wk.s = s; wkSay(''); say(name === 'webkit-remove' ? 'WebKit removed.' : 'WebKit is set up.') },
+    e => { const m = e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); wkSay(m); say(m) }).finally(() => { wk.busy = false; wkRender() })
+}
+const wkSetup = () => wkDo('webkit-install', `Download about ${wk.s?.size ?? '300 MB'} of Playwright and WebKit into Package Lab’s data folder?`)
+lab.on?.('webkit-progress', t => wkSay(String(t).slice(0, 120)))
+$('wk-setup').onclick = $('wk-s-setup').onclick = wkSetup
+$('wk-s-remove').onclick = () => wkDo('webkit-remove', 'Remove Playwright and WebKit from Package Lab’s data folder? You can set them up again later.')
+$('browser').addEventListener('change', wkRender)
+wkRefresh()
 lab.on?.('menu', ({ action, name }) => { if (action === 'docs') openDoc(name ?? docs.cur ?? 'README.md'); else if (action === 'settings') openSettings(); else if (action === 'inspector') toggleInspector(); else if (action === 'launch' || action === 'stop') { if ((action === 'stop') === !!st.running && !runBtn.disabled) runBtn.click() } else { const b = $(action); if (b && !b.disabled) b.click() } })
 try {
   const m = JSON.parse(store.get('pl.inspector')), doc = JSON.parse(store.get('pl.docs'))?.doc, seg = SEGS.includes(m?.seg) ? m.seg : 'settings'

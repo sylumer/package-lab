@@ -1,6 +1,6 @@
 {
   "name": "package-lab",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Find out why an e-learning package (SCORM, cmi5, xAPI) doesn't work: check its files, run it under the debugger, and get findings with causes and fixes.",
   "license": "AGPL-3.0-only",
   "author": "Stephen Millard",
@@ -23,7 +23,8 @@
     "guide:pdf": "node scripts/guide-pdf.js",
     "package": "node scripts/package.js",
     "install-app": "node scripts/package.js --install",
-    "alfred": "node scripts/alfred.js"
+    "alfred": "node scripts/alfred.js",
+    "webkit-pin": "node scripts/webkit-pin.js"
   },
   "devDependencies": {
     "@electron/packager": "^18.4.4",

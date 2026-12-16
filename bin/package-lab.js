@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only. Copyright (C) 2026 Stephen Millard. Additional terms apply: see LINEAGE-AND-ATTRIBUTION.md.
 // package-lab: the command-line interface. Static analysis runs here in Node; runs, the desktop window and the web
 // interface start Electron (this repo's, or the installed Package Lab.app). See docs/cli.md.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, openSync, closeSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, mkdtempSync, rmSync, openSync, closeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { tmpdir, homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { dataDir as platformDataDir, appBinaries, executable, openCommand, installHint, runnerEnv } from '../src/platform.js'
+import { appBinaries, executable, openCommand, installHint, runnerEnv, electronChoice, nodeEnv, cliDataDir, PORTABLE_DIR } from '../src/platform.js'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { unzip } from '../src/zip.js'
+import { wrapperInfo, findOnPath, sameApp } from '../src/cli-install.js'
 import { exportFixed, fixedName, FIX_IDS, FIXES } from '../src/fixes.js'
 import { analyze } from '../src/analyze.js'
 import { bootGraph } from '../src/bootpath.js'
@@ -19,7 +20,8 @@ import { normaliseOptions, VIEWPORTS } from '../src/options.js'
 import { PROFILE_NAMES } from '../src/profiles.js'
 import { PACKS } from '../src/packs/index.js'
 import { loadPlaywright } from '../src/webkit-runner.js'
-import { createServer } from 'node:net'
+import * as wk from '../src/webkit-setup.js'
+import { createServer, connect as netConnect } from 'node:net'
 import { readSettings, writeSettings } from '../src/settings.js'
 import { parsePinFlag, parseAnswerFlag } from '../src/pins.js'
 import { entryFor } from '../src/overlay.js'
@@ -49,7 +51,13 @@ const installedApps = () => knownApps().filter(p => existsSync(p))   // doctor l
 // Off the Mac an unpacked build in dist/ is a fallback after the repo's Electron (isDist), so a stale build never wins.
 const isDist = p => p.startsWith(join(APP_DIR, 'dist'))
 const launchApps = () => (process.platform === 'darwin' ? knownApps().slice(0, (process.env.PACKAGE_LAB_APP ? 1 : 0) + 1) : knownApps()).filter(p => existsSync(p))
-const dataDir = () => process.env.PACKAGE_LAB_DATA ?? platformDataDir(process.platform, process.env, homedir())
+// Inside the app's program the data folder follows the app's rule, including the portable folder beside the exe (src/platform.js).
+const isDir = p => { try { return statSync(p).isDirectory() } catch { return false } }
+const exeDir = dirname(process.execPath)
+const dataDir = () => cliDataDir(process.platform, process.env, homedir(), process.versions, exeDir, isDir(join(exeDir, PORTABLE_DIR)))
+// This program as Node for a child: under Electron that needs ELECTRON_RUN_AS_NODE (the only way to spawn process.execPath; test/test.js lints it).
+const nodeChild = (args, opts = {}) => [process.execPath, args, { ...opts, env: nodeEnv(opts.env ?? process.env, process.versions) }]
+const npmElectron = () => { try { const bin = createRequire(import.meta.url)('electron'); return typeof bin === 'string' && existsSync(bin) ? bin : null } catch { return null /* not installed here */ } }
 
 const HELP = `Package Lab ${VERSION}: find out why an e-learning package (SCORM, cmi5, xAPI) doesn't work.
 
@@ -68,6 +76,8 @@ Commands
   diff <a.zip> <b.zip>      What changed between two packages: files (with text diffs), manifest, loading path and findings. --run also runs both.
   batch <folder | zips…>    Check every package in a folder (or the zips named): one row each, with its verdict. --run runs each one too.
   report <package.zip | run.json>
+  webkit [install | update | remove]
+                            Set up, update or remove what WebKit runs need (Playwright and WebKit, about 300 MB, kept in the data folder). With no word: show what is set up.
                             Write an HTML report: of the package (or, with --run, of a run), or of a saved run.
   open [package.zip]        Open the desktop app, optionally with a package.
   serve                     Start the web interface, to use Package Lab from another device.
@@ -102,7 +112,7 @@ Options for run (and report --run)
                             successfactors, docebo, totara, blackboard or canvas. Presets are approximations.
   --profile-file <x.json>   A custom profile: { "base": "moodle", "contentOrigin": "other", … } (see the user guide).
   --browser <name>          chromium (default, the app's own Chromium) or webkit (Safari's engine, through Playwright: no coverage, caught
-                            errors or code tracing; needs npm i -D playwright && npx playwright install webkit).
+                            errors or code tracing; needs package-lab webkit install first).
   --viewport <size>         A device size: iphone, ipad, android-phone, or WIDTHxHEIGHT like 390x844. Default: the window as it is.
   --storage <mode>          Storage in the content's frames: normal (default), blocked (what Safari does for content in another site's
                             page) or partitioned (empty at the start of the run).
@@ -178,6 +188,9 @@ Options for report
   --key <file.json>         A key file from --key-out, to hash names the same way again.
   --json                    Print JSON instead of text: the verdict, counts and findings, and the HTML to --out (needs --out or
                             --open). With --redact the JSON has no findings or verdict title.
+
+Options for webkit
+  --json                    Print the status as JSON (what is installed, the version this Package Lab pins, whether an update is waiting).
 
 Options for serve
   --port <n>                Default: the port in Settings (4880 unless changed).
@@ -298,9 +311,8 @@ function detach(bin, args) {
 }
 function electron() {
   delete process.env.ELECTRON_RUN_AS_NODE   // inherited, it would start the Electron below as plain Node (this CLI may itself run that way)
-  const env = process.env.PACKAGE_LAB_ELECTRON
-  if (env) return /(^|[\\/])electron(\.exe)?$/i.test(env) ? [env, [APP_DIR]] : [env, []]
-  try { const bin = createRequire(import.meta.url)('electron'); if (typeof bin === 'string' && existsSync(bin)) return [bin, [APP_DIR]] } catch { /* not installed here */ }
+  const chosen = electronChoice(process.env, process.versions, process.execPath, npmElectron(), APP_DIR)   // inside the app: that app
+  if (chosen) return chosen
   const app = launchApps()[0]
   if (app) return [executable(process.platform, app), []]
   fail(`Electron isn’t installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)}`)
@@ -442,7 +454,7 @@ function runWebkit(pkg, item, o, options, dir, out) {
   const traceFile = join(dir, 'webkit-trace.json'), jobFile = join(dir, 'webkit-job.json')
   writeFileSync(jobFile, JSON.stringify({ zip: pkg.path, item: item.index, options, cmi, out: traceFile, wait: options.wait }))
   const r = spawnSync(process.execPath, [join(APP_DIR, 'src', 'webkit-runner.js'), jobFile], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: (options.wait + 20) * 1000, killSignal: 'SIGKILL',   // it ends itself soon after its wait
-    env: runnerEnv(process.env) })
+    env: { ...runnerEnv(process.env), PACKAGE_LAB_DATA: dataDir() } })   // the data folder where WebKit was set up
   if (!existsSync(traceFile)) {
     rmSync(dir, { recursive: true, force: true })
     fail((r.stderr ?? '').split('\n').filter(l => l.trim()).slice(-3).join('\n') || `The WebKit run didn’t finish${r.error ? `: ${r.error.message}` : r.status ? ` (exit ${r.status})` : ''}.`)
@@ -479,7 +491,7 @@ function printRows(rows, first = 'Variant', base = 'the default') {
 async function runBatch(results, { jobs, dir, wait, out, json }) {
   const limit = jobs > 1 ? 2 : 1, waitArgs = wait !== undefined ? ['--wait', wait] : [], cli = join(APP_DIR, 'bin', 'package-lab.js')
   const one = (path, file) => new Promise(done => {
-    const child = spawn(process.execPath, [cli, 'run', path, '--json', '--out', file, ...waitArgs], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(...nodeChild([cli, 'run', path, '--json', '--out', file, ...waitArgs], { stdio: ['ignore', 'pipe', 'pipe'] }))
     let stdout = '', stderr = '', stopped = false
     // A run that is still going after its wait plus a minute is killed: its row fails rather than the batch hanging.
     const limit = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, (Number.isFinite(+wait) ? +wait : 10) * 1000 + 60000)
@@ -555,9 +567,11 @@ const commands = {
     const major = +process.versions.node.split('.')[0]
     add('node', 'Node.js 20 or later', major >= 20, `Node ${process.versions.node}`)
     let app = null; try { app = electron()[0] } catch { /* shown below */ }
-    add('electron', 'Electron, to run packages', !!app, app ? `${app}` : `Not installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)} Checking packages still works.`)
+    const fromApp = !!process.versions.electron && !npmElectron()   // the app's own Electron as Node, with no repo behind it
+    const runningFrom = fromApp ? { kind: 'app', path: process.execPath } : { kind: 'source', path: APP_DIR }
+    add('electron', 'Electron, to run packages', !!app, app ? `${app}` : fromApp ? 'Not found. Checking packages still works.' : `Not installed: run npm install in the package-lab folder, or install the app: ${installHint(process.platform)} Checking packages still works.`)
     let webkit = false, wkDetail
-    try { const pw = await loadPlaywright(); webkit = existsSync(pw.webkit.executablePath()); wkDetail = webkit ? 'Playwright and its WebKit are installed.' : 'Playwright is installed but not WebKit: npx playwright install webkit' } catch (e) { wkDetail = e.message }
+    try { const pw = await loadPlaywright(); webkit = existsSync(pw.webkit.executablePath()); wkDetail = webkit ? 'Playwright and its WebKit are installed.' : 'Playwright is installed but not WebKit: package-lab webkit install' } catch (e) { wkDetail = e.message }
     add('webkit', 'Playwright and WebKit, for --browser webkit', webkit, wkDetail)
     add('data', 'Data folder', existsSync(data), existsSync(data) ? data : `${data} doesn’t exist yet: the desktop app or serve creates it.`)
     // Free on this Mac only (127.0.0.1) and on the network (0.0.0.0): a server bound to either one blocks `serve`.
@@ -567,18 +581,27 @@ const commands = {
     // The installed desktop app is reported as the top-level `app`, not as a check: packages run without it, and the Concierge module reads checks[].
     const installed = installedApps()[0] ?? null, version = installed ? appVersion(installed) : null
     const appDetail = installed ? `${installed}${version ? `, version ${version}` : ''}` : `Not installed: ${installHint(process.platform)} Packages run from this repo’s Electron without it.`
-    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit },
+    // The package-lab command on the PATH (A2) is reported at the top level too, not as a check: a source checkout runs fine without it. Ours (Installed by
+    // Package Lab) says which copy it runs; any other (npm link) only has to point at something that exists.
+    const onPath = findOnPath(process.platform, process.env, existsSync), wrapperText = onPath && (() => { try { return readFileSync(onPath, 'utf8') } catch { return null } })(), info = wrapperText && wrapperInfo(process.platform, wrapperText)
+    const runs = info ? (info.relative ? dirname(onPath) : info.exe) : null, runsExists = info ? existsSync(info.relative ? join(dirname(onPath), 'Package Lab.exe') : info.exe) : !!onPath   // a link that points nowhere isn't found at all (existsSync follows it)
+    const command = onPath ? { path: onPath, runs, exists: runsExists, thisCopy: fromApp && sameApp(process.platform, info?.relative ? join(runs, 'Package Lab.exe') : runs, process.execPath) } : null
+    const json = { version: VERSION, ok: checks.every(c => c.ok), checks, capabilities: { analyze: major >= 20, run: !!app, webkit }, runningFrom, command,
       profiles: PROFILE_NAMES, tools: PACKS.map(p => p.id), viewports: Object.keys(VIEWPORTS), presets: Object.keys(PRESETS), fixes: FIX_IDS.map(id => ({ id, label: FIXES[id].label })),
       app: installed ? { path: installed, version } : null }
     if (o.json) console.log(JSON.stringify(json, null, 1))
     else {
       console.log(paint('1', `Package Lab ${VERSION} · doctor`))
+      console.log(paint('2', `Running from ${fromApp ? `Package Lab at ${runningFrom.path}` : `the source at ${runningFrom.path}`}`))
       for (const c of checks) console.log(`${c.ok ? SEV.ok('ok   ') : SEV.warn('check')} ${c.label}${paint('2', ` · ${clean(c.detail)}`)}`)
       console.log(`${installed ? SEV.ok('ok   ') : paint('2', 'no   ')} Package Lab${process.platform === 'darwin' ? '.app' : ''}, the installed desktop app${paint('2', ` · ${clean(appDetail)}`)}`)
+      console.log(`${command?.exists ? SEV.ok('ok   ') : paint('2', 'no   ')} package-lab on the PATH${paint('2', ` · ${clean(!command ? 'Not found.' : !command.exists ? `${command.path} points at ${command.runs ?? 'something'} that is missing.` : `${command.path}${fromApp ? command.thisCopy ? ', runs this copy' : ', runs another copy' : ''}`)}`)}`)
       // What to do next, from the checks that failed.
       const tips = []
-      if (!app) tips.push('Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
-      if (!webkit) tips.push('WebKit runs are optional: npm i -D playwright && npx playwright install webkit, in the package-lab folder.')
+      if (!app) tips.push(fromApp ? 'Packages can’t be run: this copy of Package Lab has no Electron to start. Reinstall the app.' : 'Packages can’t be run yet: npm install in the package-lab folder (or npm run install-app for the desktop app).')
+      if (!webkit) tips.push(fromApp ? 'WebKit runs are optional: package-lab webkit install (or Settings › WebKit in the desktop app) downloads what they need, about 300 MB.' : 'WebKit runs are optional: make webkit in the package-lab folder, or package-lab webkit install (about 300 MB).')
+      if (!command && fromApp) tips.push('The package-lab command isn’t on your PATH: install it from Package Lab’s Settings, under Command line.')
+      if (command && !command.exists) tips.push('The package-lab command points at a copy of Package Lab that is gone: open Package Lab and update it in Settings, under Command line.')
       if (!free) tips.push(`serve needs a free port: use serve --port with another number, or stop what is using ${port}.`)
       console.log(tips.length ? `\nTo do:\n${tips.map(t => `  · ${t}`).join('\n')}` : '\nReady: this Mac can check and run SCORM packages.')
     }
@@ -855,19 +878,22 @@ const commands = {
     if (o.json) console.log(JSON.stringify({ app, path, package: zip }, null, 1))
     return 0
   },
-  serve(o) {
+  async serve(o) {
     if (o.json && !o.url) fail('serve --json needs --url: a running server has no JSON output (it runs until stopped). For the address as JSON, use serve --url --json.')
     if (o.url) {
       const t = join(dataDir(), 'web-token')
       if (!existsSync(t)) fail('The web interface hasn’t been started yet, so there is no address. Run package-lab serve.')
       const url = `http://${o.host && o.host !== '0.0.0.0' ? o.host : o.host ? 'localhost' : '127.0.0.1'}:${o.port ?? readSettings(dataDir()).port}/?token=${readFileSync(t, 'utf8').trim()}`
       console.log(o.json ? JSON.stringify({ url }, null, 1) : url)
+      // The token is kept between starts, so the address prints even when nothing is serving: say so (stderr, so scripts still get the address).
+      const port = +(o.port ?? readSettings(dataDir()).port), listening = await new Promise(done => { const c = netConnect({ port, host: '127.0.0.1' }, () => { c.end(); done(true) }); c.on('error', () => done(false)); c.setTimeout(1000, () => { c.destroy(); done(false) }) })
+      if (!listening) console.error(`Nothing is serving on port ${port} right now: start the web interface (File › Web Interface › Start in Package Lab, or package-lab serve), then use this address.`)
       return 0
     }
     const [bin, pre] = electron()
     const args = [...pre, `--serve=${+(o.port ?? readSettings(dataDir()).port) || readSettings(dataDir()).port}`, `--host=${o.host ?? '127.0.0.1'}`, ...(o.window ? [] : ['--no-window']), ...(o['show-runs'] ? ['--show-runs'] : [])]
     const child = spawn(bin, args, { stdio: ['ignore', 'inherit', 'inherit'] })
-    if (!o.host || o.host === '127.0.0.1') console.error('Only this Mac can reach it. To reach it from another device: --host 0.0.0.0 (anyone on your network with the address can use it), or an SSH tunnel. Stop with Ctrl-C.')
+    if (!o.host || o.host === '127.0.0.1') console.error('Only this computer can reach it. To reach it from another device: --host 0.0.0.0 (anyone on your network with the address can use it), or an SSH tunnel. Stop with Ctrl-C.')
     for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => child.kill())
     child.on('exit', code => process.exit(code ?? 0))
     return null
@@ -897,6 +923,22 @@ const commands = {
     if (key) console.log(o.json ? JSON.stringify({ port: s.port }, null, 1) : s.port)
     else if (o.json) console.log(JSON.stringify({ ...s, path }, null, 1))
     else console.log(`port: ${s.port}\n(kept in ${path})`)
+    return 0
+  },
+  // WebKit's set-up (src/webkit-setup.js): status, install, update, remove. The same download the desktop app's Settings › WebKit makes.
+  async webkit(o) {
+    const data = dataDir(), [sub, extra] = o._
+    if (extra !== undefined || (sub !== undefined && !['install', 'update', 'remove'].includes(sub))) fail('Usage: package-lab webkit [install | update | remove]')
+    let s = wk.status(data)
+    if (sub === 'update' && !s.installed) fail('WebKit isn’t set up yet: package-lab webkit install')
+    if (sub === 'install' || (sub === 'update' && s.update)) {
+      let last = 0   // Playwright reports every few kilobytes: show about one line a second
+      s = await wk.install({ data, onProgress: l => { if (!o.json && (!/%/.test(l) || Date.now() - last > 1000)) { last = Date.now(); console.error(l) } } })
+    } else if (sub === 'remove') s = wk.remove(data)
+    else if (sub === 'update' && !o.json) console.log('WebKit is up to date.')
+    if (o.json) console.log(JSON.stringify(s, null, 1))
+    else console.log(!s.installed ? `WebKit isn’t set up. package-lab webkit install downloads about ${s.size} into ${s.folder}.`
+      : `WebKit is set up: Playwright ${s.installed}, in ${s.folder}${s.update ? `\nAn update is available (${s.pinned}): package-lab webkit update` : ''}`)
     return 0
   },
   version(o) { console.log(o.json ? JSON.stringify({ version: VERSION }, null, 1) : VERSION); return 0 },

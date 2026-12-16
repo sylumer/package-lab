@@ -44,3 +44,19 @@ export const PORTABLE_DIR = 'Package Lab Data'
 // The data folder to set before the app is ready, or null to leave Electron's own. PACKAGE_LAB_DATA wins; then, on Windows only,
 // the portable folder beside the program (exeDir) when it exists (hasPortable).
 export const dataOverride = (platform, env, exeDir, hasPortable) => env.PACKAGE_LAB_DATA || (platform === 'win32' && hasPortable ? win32.join(exeDir, PORTABLE_DIR) : null)
+
+// What the command line starts for Electron, or null to look for an installed app: PACKAGE_LAB_ELECTRON, then the npm module (npmBin,
+// its path or null), then the Electron this CLI is itself running in as Node (versions.electron), which is the app it lives in.
+export function electronChoice(env, versions, execPath, npmBin, appDir) {
+  const own = env.PACKAGE_LAB_ELECTRON
+  if (own) return /(^|[\\/])electron(\.exe)?$/i.test(own) ? [own, [appDir]] : [own, []]
+  if (npmBin) return [npmBin, [appDir]]
+  return versions.electron ? [execPath, []] : null
+}
+
+// The environment for a child that runs this program as Node: Electron needs ELECTRON_RUN_AS_NODE, plain Node ignores it, so only add it under Electron.
+export const nodeEnv = (env, versions) => versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
+
+// The command line's data folder: the app's own rule (dataOverride) when it runs inside the app's program, else the platform's default.
+export const cliDataDir = (platform, env, home, versions, exeDir, hasPortable) =>
+  env.PACKAGE_LAB_DATA ?? (versions.electron && dataOverride(platform, env, exeDir, platform === 'win32' && hasPortable)) ?? dataDir(platform, env, home)

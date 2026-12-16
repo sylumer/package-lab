@@ -1,0 +1,64 @@
+# The command line inside the packaged Windows app: builds the
+# portable app on the runner's own architecture (the build puts package-lab.cmd beside Package Lab.exe) and runs that
+# command from PowerShell and cmd, checking output and exit status.
+name: Packaged CLI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the portable app
+        run: node scripts/package.js --platform win32 --arch ${{ matrix.arch }}
+      - name: Practice kit
+        run: node -e "import('./src/practice.js').then(m => m.buildKit('kit'))"
+      - name: Run the command line
+        shell: pwsh
+        run: |
+          $out = & ./test/windows/packaged-cli.ps1 -App (Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}") -Kit (Resolve-Path kit)
+          $out
+          if ($out -match 'FAIL') { exit 1 }
+      # The wrapper from a folder whose name cmd can't read in its own code page (é, CJK): chcp 65001 in package-lab.cmd.
+      - name: Command line from a non-ASCII folder
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Pâckage Lab 試験'
+          Copy-Item -Recurse "dist/Package Lab-win32-${{ matrix.arch }}" $dest
+          $o = cmd /v:on /c "`"$dest\package-lab.cmd`" --version & echo CMDEXIT=!ERRORLEVEL!" 2>&1 | Out-String
+          $o
+          if ($o -notmatch '\d+\.\d+\.\d+' -or $o -notmatch 'CMDEXIT=0') { exit 1 }
+          & "$dest\package-lab.cmd" analyze (Join-Path (Resolve-Path kit) '02-blank-page.zip') --strict; if ($LASTEXITCODE -ne 1) { "exit $LASTEXITCODE"; exit 1 }
+          exit 0   # the step would otherwise end with analyze's expected exit 1
+      # WebKit set up from the packaged app, as a user would (W1), then a WebKit run. The data folder is a fresh one.
+      - name: WebKit from the packaged app
+        shell: pwsh
+        env:
+          PACKAGE_LAB_DATA: ${{ runner.temp }}\pl-data
+        run: |
+          $cmd = Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}/package-lab.cmd"
+          & $cmd webkit install; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmd webkit --json
+          & $cmd run (Join-Path (Resolve-Path kit) '10-fails-in-safari.zip') --browser webkit --wait 8
+          "exit $LASTEXITCODE"
+          if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }

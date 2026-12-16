@@ -7,14 +7,16 @@
 //   <file.zip>           open this package in the window
 //   --run=<job.json>     headless: launch one item, wait, write the run to job.out, quit (used by bin/package-lab.js)
 //   --serve[=port]       start the web interface (default: the port in Settings, 4880 unless changed); --host=<address> (default 127.0.0.1)
+//                        (the desktop app also starts and stops it from File › Web Interface, the status icon and Settings)
 //   --no-window          no desktop window (with --serve: a server only)
 //   --show-runs          with --no-window: show the content windows anyway
-import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, shell, systemPreferences, nativeTheme } from 'electron'
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { app, BrowserWindow, ipcMain, dialog, net, protocol, session, Menu, Tray, Notification, clipboard, nativeImage, shell, systemPreferences, nativeTheme } from 'electron'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, rmSync, renameSync, existsSync, unlinkSync, accessSync, lstatSync, constants } from 'node:fs'
+import { spawn, spawnSync, execFile, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
-import { tmpdir } from 'node:os'
+import { shQuote, wrapper, wrapperInfo, sameApp, targets, isTemporary, temporaryMessage, launchAction, statusText, regQueryArgs, regAddArgs, parseRegQuery, userPathFrom, REG_KEY, pathWith, pathWithout, BROADCAST_PS } from './cli-install.js'
+import { tmpdir, homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { unzip } from './zip.js'
 import { dataOverride, PORTABLE_DIR, runnerEnv } from './platform.js'
@@ -24,10 +26,11 @@ import { compare } from './diff.js'
 import { staticFindings, compareFindings, sortFindings, runFindings, launchFindings } from './rules.js'
 import { bootGraph, bootRun } from './bootpath.js'
 import { runCounts, milestones as stepsReached } from './milestones.js'
-import { startWeb } from './web.js'
+import { startWeb, resetToken } from './web.js'
 import { DEFAULT_PORT, readSettings, writeSettings } from './settings.js'
 import { DOCS, GUIDE, inlineImages } from './docs.js'
 import { buildKit, KIT } from './practice.js'
+import * as webkit from './webkit-setup.js'
 import { normaliseOptions, cliCommand, packagePath, optionsSummary } from './options.js'
 import { overlayFiles, overrideList, entryBuffer, isText } from './overlay.js'
 import { unified } from './textdiff.js'
@@ -51,6 +54,15 @@ import { instrument, instrumentHtml, restoreTrace, lastEvents, eventCount, MAX_T
 // Electron's own warning about pages without a CSP would show as an error of every run's content; it is about Package Lab, not the course.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 
+// Windows shows a toast only from an app with an identity: an unsigned portable exe has none until it sets one (no Start-menu shortcut needed).
+// Without a registered display name, the toast's header shows the raw ID: name it under HKCU (no admin, harmless if it fails).
+const AUMID = 'com.sylumer.package-lab'
+if (process.platform === 'win32') {
+  app.setAppUserModelId(AUMID)
+  const key = `HKCU\\Software\\Classes\\AppUserModelId\\${AUMID}`, icon = join(app.getAppPath(), 'build', 'trayWinOn@2x.png')
+  execFile('reg', ['add', key, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', 'Package Lab', '/f'], () => {})
+  execFile('reg', ['add', key, '/v', 'IconUri', '/t', 'REG_SZ', '/d', icon, '/f'], () => {})
+}
 protocol.registerSchemesAsPrivileged([{ scheme: 'lab', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
 // ---- Flags ----
@@ -59,8 +71,9 @@ const flag = name => argv.find(a => a === `--${name}` || a.startsWith(`--${name}
 const flagValue = (name, dflt) => { const a = flag(name); return a === undefined ? undefined : a.includes('=') ? a.slice(a.indexOf('=') + 1) : dflt }
 const JOB = flagValue('run', '')
 const SERVE = flag('serve') !== undefined
-const WINDOW = !JOB && flag('no-window') === undefined
-const SHOW_RUNS = WINDOW || flag('show-runs') !== undefined
+// let: a headless --serve that is opened as the app (second-instance, below) becomes a desktop app.
+let WINDOW = !JOB && flag('no-window') === undefined
+let SHOW_RUNS = WINDOW || flag('show-runs') !== undefined
 
 // Headless runs use a throwaway profile, so they never touch the desktop app's saved runs or its lock.
 if (JOB) app.setPath('userData', join(tmpdir(), `package-lab-run-${process.pid}`))
@@ -70,7 +83,7 @@ else { const exeDir = dirname(process.execPath), isDir = p => { try { return sta
 // The window's own icon off the Mac (the .exe carries one too); the Windows build keeps build/icon.ico for it.
 const WIN_ICON = process.platform === 'darwin' || !existsSync(join(import.meta.dirname, '..', 'build', 'icon.ico')) ? {} : { icon: join(import.meta.dirname, '..', 'build', 'icon.ico') }
 
-let ui = null, guideWin = null, web = null, pkg = null, config = {}, active = null, nextId = 1
+let ui = null, guideWin = null, web = null, webOpts = null, tray = null, pkg = null, config = {}, active = null, nextId = 1
 let served = null   // the files the running content is served from: the package's, with any overrides on top
 let pkgHeaders = {} // the run's LMS profile's headers on package files: its own, and its CSP
 let lrs = null      // a cmi5 or Tin Can run's LRS (src/lrs.js): served at lab://run/__lrs/, and recorded in the trace
@@ -457,7 +470,7 @@ async function beginWebkit({ plan, itemIndex, cmi }) {
   writeFileSync(zip, pkg.zip)
   writeFileSync(job, JSON.stringify({ zip, name: pkg.name, item: itemIndex, options: o, cmi, out: join(dir, 'run.json'), stop: join(dir, 'stop'), ready: join(dir, 'ready'), wait: o.auto || 3600 }))
   // This binary as plain Node: the Electron it is, with ELECTRON_RUN_AS_NODE.
-  const child = spawn(process.execPath, [join(import.meta.dirname, 'webkit-runner.js'), job], { env: runnerEnv(process.env), stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'webkit-runner.js'), job], { env: { ...runnerEnv(process.env), PACKAGE_LAB_DATA: app.getPath('userData') }, stdio: ['ignore', 'ignore', 'pipe'] })   // the data folder as this app has it (portable copies too): where WebKit was set up
   let err = ''
   child.stderr.on('data', d => { err = (err + d).slice(-4000) })
   const exited = new Promise(r => child.on('exit', code => { r(code); a.webkit && (a.webkit.done = true) })), ready = join(dir, 'ready')
@@ -692,12 +705,33 @@ function macroPath(name) {
   if (!p.startsWith(d + sep)) throw new Error('A macro name can’t reach outside the macros folder.')
   return p
 }
+// Setting up, updating or removing WebKit under a WebKit run would pull the library out from under it.
+const noWebkitRun = () => { if (active?.webkit) throw new Error('A WebKit run is under way. Stop it first, then set up, update or remove WebKit.') }
 const handlers = {
   settings: () => ({ ...readSettings(app.getPath('userData')), defaults: { port: DEFAULT_PORT }, path: join(app.getPath('userData'), 'settings.json') }),
-  'settings-set': async ({ port, theme }) => {   // either one alone is fine: the appearance applies at once (E3.4), the port when the web interface next starts
-    const settings = writeSettings(app.getPath('userData'), { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }) })
-    applyTheme(); return { settings, free: await portFree(settings.port) }
+  // Any of them alone is fine: the appearance applies at once (E3.4); the port and network access restart the web interface if it is on (error: why it didn't come back).
+  'settings-set': async ({ port, theme, network, autoStart }) => {
+    const dir = app.getPath('userData')
+    // The first time network access is turned on, the warning comes first; Cancel leaves it off (D4).
+    if (network === true && !readSettings(dir).network && !readSettings(dir).networkWarned) {
+      const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'warning', message: 'Allow other devices on this network?', buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1,
+        detail: 'Anyone on your network who has the web interface’s address can use Package Lab, and can run courses on this computer. Share the address only with people you trust.\n\nmacOS or Windows may ask whether to allow incoming connections: choose Allow, or other devices can’t reach it.' })
+      if (response !== 0) return { settings: readSettings(dir), free: true }
+      network = true; writeSettings(dir, { networkWarned: true })
+    }
+    const settings = writeSettings(dir, { ...(port !== undefined && { port: +port }), ...(theme !== undefined && { theme }), ...(network !== undefined && { network }), ...(autoStart !== undefined && { autoStart }) })
+    applyTheme()
+    let error = null
+    // Only a change to the port or network access moves the server, and only if it differs from where it runs now: a theme change, or a server started with --serve=<port> / --host, stays put.
+    if (web && (port !== undefined || network !== undefined) && (webOptions().host !== webOpts.host || settings.port !== webOpts.port)) try { await restartWebInterface() } catch (e) { error = webError(e, settings.port) }
+    return { settings, free: await portFree(settings.port), error }
   },
+  'web-copy': () => { if (web) clipboard.writeText(web.url) },   // the toolbar's Web on indicator (desktop only: web.js DESKTOP_ONLY)
+  // WebKit setup (W1, src/webkit-setup.js). Also in the web interface: they take nothing from the page (a fixed, pinned download into the data folder),
+  // and someone who chooses WebKit there would otherwise be stuck, so they aren't DESKTOP_ONLY.
+  'webkit-status': () => ({ ...webkit.status(app.getPath('userData')), explain: webkit.EXPLAIN, windows: process.platform === 'win32' }),
+  'webkit-install': async () => { noWebkitRun(); await webkit.install({ data: app.getPath('userData'), onProgress: text => emit('webkit-progress', text) }); return handlers['webkit-status']() },
+  'webkit-remove': () => { noWebkitRun(); webkit.remove(app.getPath('userData')); return handlers['webkit-status']() },
   docs: () => DOCS,
   guide: () => GUIDE,
   doc: ({ name }) => {   // name comes from a browser in the web interface: only the bundled docs. Their PNG images come inline (docs.js inlineImages).
@@ -919,7 +953,128 @@ const handlers = {
   'practice-folder': () => { handlers['practice-kit'](); return shell.openPath(practiceDir()) },
   'macro-from-run': ({ run }) => { const r = runs.get(+run); if (!r) throw new Error('Choose a run.'); return { events: macroFromTrace(r.trace), viewport: r.trace.window ?? null } },
 }
+Object.assign(handlers, {   // Settings › Command line (desktop only: web.js DESKTOP_ONLY)
+  'cli-status': () => cliStatus(),
+  'cli-install': () => cliInstall(), 'cli-update': () => cliInstall(),
+  'cli-uninstall': () => cliUninstall(),
+  'cli-keep': ({ keep }) => writeSettings(app.getPath('userData'), { keepCli: !!keep }),
+})
 for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (_e, arg) => fn(arg ?? {}))
+
+// ---- The command line, installed from Settings (src/cli-install.js) ----
+// A wrapper script runs the CLI inside this app: Mac in /usr/local/bin (an administrator prompt if the folder isn't the user's), else ~/.local/bin;
+// Windows in WindowsApps, else the app folder's own package-lab.cmd on the user PATH. Only a file with the marker line is ever replaced or removed.
+const cliWin = process.platform === 'win32', useReg = cliWin && !process.env.PACKAGE_LAB_CLI_DIR, cliExe = () => process.execPath, cliScript = () => join(app.getAppPath(), 'bin', 'package-lab.js')
+const readText = p => { try { return readFileSync(p, 'utf8') } catch { return null } }
+// Something is there, readable or not (a dangling symlink, a file we can't open): never a free slot, so never overwritten.
+const taken = p => { try { lstatSync(p); return true } catch (e) { return e.code !== 'ENOENT' } }
+const writable = d => { try { accessSync(d, constants.W_OK); return true } catch { return false } }
+// Throws when the user PATH can't be read (userPathFrom): a caller that writes must never fall back to an empty one. A key listing says "no Path value" in any language.
+const reg = args => { const r = spawnSync('reg', args, { encoding: 'utf8', windowsHide: true }); return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` } }
+const winUserPath = () => { const q = reg(regQueryArgs); return userPathFrom(q, q.status === 0 ? null : reg(['query', REG_KEY])) }
+const winSetPath = value => { execFileSync('reg', regAddArgs(value), { windowsHide: true, stdio: 'ignore' }); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', BROADCAST_PS], { windowsHide: true, stdio: 'ignore', timeout: 20000 }) } catch { /* new windows read the registry anyway */ } }
+// The folder on the user PATH whose package-lab.cmd is ours: { dir, info }, or null (also when the PATH can't be read: this only looks). value: a PATH already read.
+const winPathEntry = value => {
+  try { value ??= winUserPath() } catch { return null }
+  for (const dir of value.split(';').filter(Boolean)) { const t = readText(join(dir, 'package-lab.cmd')), info = t && wrapperInfo('win32', t); if (info) return { dir, info } }
+  return null
+}
+
+// Where the command is now: state none, this (runs this copy) or other; foreign is a package-lab of someone else's at a place Package Lab would use (left alone).
+function cliStatus() {
+  const settings = readSettings(app.getPath('userData')), slots = targets(process.platform, process.env, app.getPath('home')).map(path => ({ path, text: readText(path) }))
+  const ours = slots.map(s => ({ ...s, info: s.text === null ? null : wrapperInfo(process.platform, s.text) })), hit = ours.find(s => s.info)
+  const foreign = ours.find(s => !s.info && taken(s.path))?.path ?? null, base = { foreign, keep: settings.keepCli, declined: settings.cliDeclined, note: settings.cliNote, version: app.getVersion(), temporary: isTemporary(process.platform, cliExe(), process.env) }
+  let found = hit && { path: hit.path, runs: hit.info.exe, viaPath: false }
+  if (!found && useReg) { const e = winPathEntry(); if (e) found = { path: join(e.dir, 'package-lab.cmd'), runs: e.info.relative ? join(e.dir, 'Package Lab.exe') : e.info.exe, viaPath: true } }   // the folder's own wrapper says which exe it runs
+  if (!found) return { ...base, state: 'none', text: statusText({ state: 'none', foreign }) }
+  const state = sameApp(process.platform, found.runs, cliExe()) ? 'this' : 'other', s = { state, path: found.path, runs: found.runs, runsExists: existsSync(found.runs), foreign }
+  return { ...base, ...s, viaPath: found.viaPath, needsAdmin: state === 'other' && process.platform === 'darwin' && !writable(dirname(found.path)), text: statusText(s) }
+}
+
+// Runs a shell line as administrator on the Mac (the system's password prompt). Rejects with cancelled: true if the user cancels it.
+const asAdmin = cmd => new Promise((ok, no) => execFile('osascript', ['-e', `do shell script "${cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}" with administrator privileges`], e => e ? no(Object.assign(e, { cancelled: /-128|User canceled/i.test(`${e.message}`) })) : ok()))
+// Writes the wrapper to dest: through a temp file and a rename where the folder is the user's, else (Mac) with install(1) as administrator.
+async function writeCommand(dest, text) {
+  const dir = dirname(dest)
+  let direct = true; try { mkdirSync(dir, { recursive: true }); accessSync(dir, constants.W_OK) } catch { direct = false }
+  if (direct) { writeFileSync(dest + '.tmp', text, { mode: 0o755 }); renameSync(dest + '.tmp', dest); return false }
+  if (cliWin) throw new Error(`Package Lab can’t write to ${dir}.`)
+  const tmp = mkdtempSync(join(tmpdir(), 'package-lab-cli-')), file = join(tmp, 'package-lab')
+  try { writeFileSync(file, text, { mode: 0o755 }); await asAdmin(`mkdir -p ${shQuote(dir)} && install -m 755 ${shQuote(file)} ${shQuote(dest)}`) } finally { rmSync(tmp, { recursive: true, force: true }) }
+  return true
+}
+const ownFolderCmd = () => basename(cliExe()) === 'Package Lab.exe' && (() => { const t = readText(join(dirname(cliExe()), 'package-lab.cmd')); return !!t && !!wrapperInfo('win32', t) })()
+
+// Install, or update to this copy. quiet: at launch (D8), so no dialog afterwards. Returns { path, ... } or { cancelled: true }.
+async function cliInstall({ quiet = false } = {}) {
+  if (isTemporary(process.platform, cliExe(), process.env)) throw new Error(temporaryMessage(process.platform))
+  const st = cliStatus(), places = targets(process.platform, process.env, app.getPath('home')), text = wrapper(process.platform, cliExe(), cliScript())
+  const free = places.find(p => !taken(p))
+  let dest = st.viaPath ? null : st.path ?? free ?? null, viaPath = false, admin = false
+  if (!dest && !useReg) throw new Error(`There is already a package-lab at ${st.foreign} that Package Lab didn’t install, so Package Lab leaves it alone. Remove it yourself, then install again.`)
+  try { if (dest) admin = await writeCommand(dest, text) }
+  catch (e) {
+    if (e.cancelled && !quiet && places[1] && dest === places[0]) {   // the Mac's password prompt was cancelled: offer the user's own folder
+      const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'Install the command in your own folder instead?', detail: `Without the administrator password, Package Lab can put it in ${dirname(places[1])}. You would then add that folder to your PATH yourself.`, buttons: ['Install There', 'Cancel'], defaultId: 0, cancelId: 1 })
+      if (response !== 0) return { cancelled: true }
+      dest = places[1]; admin = await writeCommand(dest, text)
+    } else if (e.cancelled) return { cancelled: true }
+    else if (useReg && !st.viaPath) dest = null   // WindowsApps wasn't writable (policy): the user PATH instead
+    else throw e
+  }
+  if (useReg && !dest) {   // the app folder's own package-lab.cmd, put on the user PATH in place of any other copy's
+    if (!ownFolderCmd()) throw new Error('Package Lab couldn’t write to WindowsApps, and this copy has no package-lab.cmd beside Package Lab.exe to put on the PATH. Use a copy from the downloaded zip.')
+    const cur = winUserPath(), old = winPathEntry(cur)?.dir, mine = dirname(cliExe())   // throws if the PATH can't be read: nothing has been written yet
+    winSetPath(pathWith(old ? pathWithout(cur, old) : cur, mine)); viaPath = true; dest = join(mine, 'package-lab.cmd')
+  }
+  writeSettings(app.getPath('userData'), { cliDeclined: '', cliNote: '' })
+  const r = { path: dest, viaPath, admin, runs: cliExe(), replaced: st.state === 'other' ? st.runs : null, fallback: !viaPath && dest === places[1], reference: false }
+  if (!quiet) { r.reference = await cliInstalledDialog(r) }
+  return r
+}
+// After installing: where it went, what to try, and (Mac) completion. Resolves true when the user wants the command line reference.
+async function cliInstalledDialog(r) {
+  const mac = process.platform === 'darwin', where = r.viaPath ? `${dirname(r.path)} (the Package Lab folder), which is now on your PATH` : r.path
+  const detail = [`The package-lab command is at ${where}, and runs this copy of Package Lab.`,
+    r.viaPath ? 'Open a new PowerShell or Command Prompt window so it sees the changed PATH.' : mac ? 'Open a new Terminal window.' : 'Open a new PowerShell window.',
+    r.fallback ? `${dirname(r.path)} isn’t on your PATH yet. In zsh, add it with:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile\nthen open a new Terminal window. Package Lab doesn’t change your shell files.` : '',
+    'Try:\n  package-lab doctor', mac ? 'Tab completion for zsh:\n  package-lab completion zsh' : ''].filter(Boolean).join('\n\n')
+  const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'The command line is installed.', detail, buttons: ['OK', 'Command Line Reference'], defaultId: 0, cancelId: 0 })
+  return response === 1
+}
+// Removes the command: only a file with the marker (the Windows PATH entry too: the file in the app folder stays).
+async function cliUninstall() {
+  const places = targets(process.platform, process.env, app.getPath('home')).filter(p => { const t = readText(p); return t !== null && wrapperInfo(process.platform, t) })
+  for (const p of places) {
+    if (writable(dirname(p))) unlinkSync(p)
+    else if (process.platform === 'darwin') { try { await asAdmin(`rm -f ${shQuote(p)}`) } catch (e) { if (e.cancelled) return { cancelled: true }; throw e } }
+    else throw new Error(`Package Lab can’t remove ${p}.`)
+  }
+  if (useReg) { const cur = winUserPath(), dir = winPathEntry(cur)?.dir; if (dir) winSetPath(pathWithout(cur, dir)) }
+  return { removed: places }
+}
+// At launch (D8): a command that runs another copy follows this one, if Settings says so. On the Mac an update that needs the administrator password is asked about first.
+async function keepCommand() {
+  if (!app.isPackaged && !process.env.PACKAGE_LAB_CLI_DIR) return   // a source checkout's Electron never takes over the user's command
+  const st = cliStatus()
+  if (st.temporary) return
+  const act = launchAction(st), version = app.getVersion()
+  if (act === 'none') return
+  if (act === 'ask') {
+    const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'Point the package-lab command at this copy of Package Lab?', detail: `The command at ${st.path} runs another copy (${st.runs}). Updating it needs your administrator password.`, buttons: ['Update', 'Not Now'], defaultId: 0, cancelId: 1 })
+    if (response !== 0) return void writeSettings(app.getPath('userData'), { cliDeclined: version })
+  }
+  try {
+    const r = await cliInstall({ quiet: true })
+    if (r.cancelled) return void writeSettings(app.getPath('userData'), { cliDeclined: version })
+    // A toast may not show for an unsigned portable app on Windows, so Settings › Command line says it too (cliNote).
+    const body = `The package-lab command now runs this copy of Package Lab (${cliExe()}). It ran ${r.replaced}. You can turn this off in Settings.`
+    writeSettings(app.getPath('userData'), { cliNote: body }); new Notification({ title: 'Package Lab', body }).show()
+  } catch (e) {   // don't ask or fail silently again every launch: Settings shows why
+    console.error(e); writeSettings(app.getPath('userData'), { cliDeclined: version, cliNote: `Couldn’t point the package-lab command at this copy: ${e.message}` })
+  }
+}
 
 const practiceDir = () => join(app.getPath('userData'), 'practice')
 
@@ -945,16 +1100,26 @@ function openPath(p) {
 // macOS hands files to the app this way (Finder's Open With, `open -a`, Alfred), before or after it's ready.
 app.on('open-file', (e, p) => { e.preventDefault(); if (app.isReady() && (ui || web)) openPath(p); else pendingOpen = p })
 
-if (WINDOW) {
-  if (!app.requestSingleInstanceLock()) app.exit(0)
-  app.on('second-instance', (_e, args) => {
-    const zip = args.find(a => /\.zip$/i.test(a) && !a.startsWith('--'))
-    if (!ui) createWindow()
-    if (zip) openPath(zip)
-    if (ui.isMinimized()) ui.restore()
-    ui.show(); ui.focus()
-  })
-}
+// D7: one Package Lab shares one data folder. A second desktop window just brings the first forward (exit 0); `serve` is told why it can't run (exit 1).
+const IN_USE = `Package Lab is already open, and only one copy can use its data folder at a time.
+Either:
+  • start the web interface from the app: File › Web Interface › Start (or the Package Lab icon in the menu bar / notification area), then run  package-lab serve --url  to print its address; or
+  • quit Package Lab (Mac: Package Lab › Quit, ⌘Q. Windows: Package Lab › Exit, or right-click the notification-area icon › Quit) and run  package-lab serve  again.`
+// A headless serve keeps the lock too, so the app (or another serve) opened beside it is caught. Opening the app then hands over to it (below).
+if ((WINDOW || SERVE) && !app.requestSingleInstanceLock()) { if (SERVE) console.error(IN_USE); app.exit(SERVE ? 1 : 0) }
+app.on('second-instance', (_e, args) => {
+  if (args.some(a => /^--(serve|run)(=|$)/.test(a))) return   // `package-lab serve` beside us prints IN_USE and exits: no window for that
+  const zip = args.find(a => /\.zip$/i.test(a) && !a.startsWith('--'))
+  if (!WINDOW) {   // headless serve, and the app is opened: this process becomes the desktop app, with the web interface still running
+    WINDOW = true; SHOW_RUNS = true; app.dock?.show()
+    if (zip) pendingOpen = zip
+    buildMenu(); buildTray(); createWindow(); return
+  }
+  if (!ui) createWindow()
+  if (zip) openPath(zip)
+  if (ui.isMinimized()) ui.restore()
+  ui.show(); ui.focus()
+})
 
 // The system accent colour as #rrggbb ('' where the platform has none). The window asks for it, and hears when it changes.
 const accent = () => { try { const c = systemPreferences.getAccentColor(); return /^[0-9a-f]{6}/i.test(c) ? '#' + c.slice(0, 6) : '' } catch { return '' } }
@@ -974,6 +1139,7 @@ function applyTheme() {
 if (process.platform === 'darwin') systemPreferences.subscribeNotification('AppleInterfaceThemeChangedNotification', () => setTimeout(syncCourseTheme, 200))
 // macOS only: the toolbar is the title bar (E2.1), with the traffic lights inset and the sidebar's translucency showing the desktop.
 const MAC_WINDOW = process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 14 }, vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' } : {}
+let noticed = false   // the close notification, once a session
 function createWindow() {
   ui = new BrowserWindow({ width: 1400, height: 900, title: 'Package Lab', ...MAC_WINDOW, ...WIN_ICON, webPreferences: { preload: join(import.meta.dirname, 'preload.cjs'), contextIsolation: true, sandbox: true } })
   ui.loadFile(join(import.meta.dirname, 'ui', 'index.html'))
@@ -981,7 +1147,12 @@ function createWindow() {
   ui.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' } })
   ui.webContents.on('will-navigate', (e, url) => { if (url === ui.webContents.getURL()) return; e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url) })
   ui.webContents.on('did-start-navigation', (_e, _url, _inPlace, isMainFrame) => { if (isMainFrame) live.setUi(false) })   // a reload sends no live-watch off
-  ui.on('closed', () => { live.setUi(false); ui = null; if (!web && process.platform !== 'darwin') app.quit() })
+  ui.on('closed', () => {
+    live.setUi(false); ui = null
+    if (!web && process.platform !== 'darwin') app.quit()
+    // Windows: the web interface keeps the app running in the notification area; say so once (the Mac keeps it in the Dock).
+    else if (web && process.platform === 'win32' && !noticed) { noticed = true; const body = 'Package Lab is still running the web interface. Use its notification-area icon to open it or quit.'; new Notification({ title: 'Package Lab', body }).show(); tray?.displayBalloon({ title: 'Package Lab', content: body }) }   // the balloon, for when a toast doesn't show
+  })
   ui.webContents.once('did-finish-load', () => { if (pendingOpen) { openPath(pendingOpen); pendingOpen = null } })
 }
 
@@ -1001,6 +1172,77 @@ async function checkForUpdates() {
   } catch (e) { dialog.showMessageBox(win, { type: 'warning', message: 'Couldn’t check for updates.', detail: `${e.message}\n\nThe latest release is always at ${RELEASES}`, buttons: ['Open Releases Page', 'OK'], defaultId: 1 }).then(({ response }) => response === 0 && shell.openExternal(RELEASES)) }
 }
 
+// ---- The web interface, started and stopped from --serve, File › Web Interface, the status icon and Settings ----
+const webOptions = () => { const s = readSettings(app.getPath('userData')); return { host: s.network ? '0.0.0.0' : '127.0.0.1', port: s.port } }
+async function startWebInterface({ host, port }) {
+  if (web) return web
+  // ponytail: two quick Starts race to the same port and the second is told it is in use; a lock if that ever shows.
+  const self = web = await startWeb({ host, port, uiDir: join(import.meta.dirname, 'ui'), dataDir: app.getPath('userData'), handlers, accept: role => { if (role === 'compare') { if (!pkg) throw new Error('Open a package first, then choose the one to compare it with.'); if (active || experiment) throw new Error('Stop the run first.') } },
+    upload: (name, buf, role) => role === 'compare' ? comparePackageData(name, buf) : loadPackageData(name, buf),
+    download: o => { const { zip, file, summary } = buildExport(o); if (!zip) throw new Error('Nothing to change: no autofix found anything to correct, and no file has been changed.'); return { name: file, buf: zip, summary } },
+    onLive: n => { if (web !== self) return; live.watchers += n - live.web; live.web = n; live.restart() } })   // a closed server's late disconnects don't count
+  webOpts = { host, port }
+  webChanged()
+  return web
+}
+async function stopWebInterface() {
+  const w = web
+  if (!w) return
+  web = null; webOpts = null
+  await w.close()
+  live.watchers -= live.web; live.web = 0; live.restart()
+  webChanged()
+}
+const restartWebInterface = async () => { await stopWebInterface(); await startWebInterface(webOptions()) }
+// The interfaces and menus follow the state: the toolbar's indicator hears 'web' (the run state's own channel is for runs).
+function webChanged() { emit('web', web && { url: web.url }); if (WINDOW) { buildMenu(); refreshTray() } }
+const webError = (e, port) => e.code === 'EADDRINUSE' ? `Port ${port} is already in use, so the web interface is off. Choose another port in Settings.` : `The web interface couldn’t start: ${e.message}`
+function showSettings() {
+  if (!ui) createWindow()
+  ui.show(); ui.focus()
+  const go = () => ui.webContents.send('menu', { action: 'settings' })
+  ui.webContents.getURL() && !ui.webContents.isLoading() ? go() : ui.webContents.once('did-finish-load', go)
+}
+// Start from a menu or at launch: a failure is a dialog that names the port and can open Settings.
+async function webStart() {
+  const o = webOptions()
+  try { await startWebInterface(o) } catch (e) {
+    const busy = e.code === 'EADDRINUSE'
+    const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'error', message: busy ? `Port ${o.port} is already in use.` : 'The web interface couldn’t start.', detail: busy ? 'Another program is using it. Choose another port in Settings, then start the web interface again.' : e.message,
+      buttons: busy ? ['Open Settings', 'Cancel'] : ['OK'], defaultId: 0, cancelId: busy ? 1 : 0 })
+    if (busy && response === 0) showSettings()
+  }
+}
+const webStop = () => stopWebInterface()
+const webCopy = () => { if (web) clipboard.writeText(web.url) }
+async function webReset() {
+  const { response } = await dialog.showMessageBox(ui ?? undefined, { type: 'warning', message: 'Reset the web interface’s address?', buttons: ['Reset Address', 'Cancel'], defaultId: 1, cancelId: 1,
+    detail: 'This makes a new address. Every browser that is signed in, and every saved or shared address, stops working. The web interface restarts.' })
+  if (response !== 0) return
+  resetToken(app.getPath('userData'))
+  if (web) try { await restartWebInterface() } catch (e) { dialog.showErrorBox('Package Lab', webError(e, webOpts?.port ?? webOptions().port)) }
+}
+const webItems = () => web ? [{ label: 'Stop', click: webStop }, { label: 'Copy Address', click: webCopy }, { label: 'Open in Browser', click: () => shell.openExternal(web.url) }, { label: 'Reset Address…', click: webReset }] : [{ label: 'Start', click: webStart }]
+
+// The status icon (D6). Windows: the app icon, in colour when the web interface is on and grey when off. Mac: a flask, outlined when off and filled when on, as a
+// template image so the menu bar tints it. globalThis.__plTray is for the UI test, which can't see a status icon.
+const TRAY = process.platform === 'darwin' ? { on: 'trayMacOnTemplate.png', off: 'trayMacOffTemplate.png' } : { on: 'trayWinOn.png', off: 'trayWinOff.png' }
+function showWindow() { if (!ui) createWindow(); if (ui.isMinimized()) ui.restore(); ui.show(); ui.focus() }
+function buildTray() {
+  tray = new Tray(nativeImage.createEmpty())
+  if (process.platform === 'win32') tray.on('click', showWindow)   // the Mac shows the menu on a click; Windows on a right click
+  refreshTray()
+}
+function refreshTray() {
+  if (!tray) return
+  const img = nativeImage.createFromPath(join(import.meta.dirname, '..', 'build', TRAY[web ? 'on' : 'off']))
+  const menu = Menu.buildFromTemplate([{ label: 'Open Package Lab', click: showWindow }, web ? { label: 'Stop Web Interface', click: webStop } : { label: 'Start Web Interface', click: webStart },
+    ...(web ? [{ label: 'Copy Address', click: webCopy }] : []), { type: 'separator' }, { label: 'Quit', click: () => app.quit() }])
+  if (process.platform === 'darwin') img.setTemplateImage(true)
+  tray.setImage(img); tray.setContextMenu(menu); tray.setToolTip(web ? `Web interface on: ${web.url}` : 'Web interface off')
+  globalThis.__plTray = { icon: web ? 'on' : 'off', tooltip: web ? `Web interface on: ${web.url}` : 'Web interface off', menu, size: img.getSize() }
+}
+
 function buildMenu() {
   const send = action => () => { if (ui && !ui.isDestroyed()) ui.webContents.send('menu', { action }) }
   const item = (label, accelerator, action) => ({ label, accelerator, click: send(action) })
@@ -1014,6 +1256,7 @@ function buildMenu() {
       { role: 'recentDocuments', submenu: [{ role: 'clearRecentDocuments' }] },
       item('Compare Packages…', undefined, 'compare-pkg'), item('Check a Folder…', undefined, 'check-folder'), item('Open Saved Run…', undefined, 'open-run'), item('Record a Working Copy…', undefined, 'ref'),
       { type: 'separator' }, item('Export Corrected Package…', 'CmdOrCtrl+E', 'export'),
+      { type: 'separator' }, { label: 'Web Interface', submenu: webItems() },
       { type: 'separator' }, { role: 'close' } ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [   // viewMenu's reload would take ⌘R from Run, and its DevTools ⌥⌘I from Show Inspector
@@ -1054,14 +1297,13 @@ app.whenReady().then(async () => {
   if (!WINDOW) app.dock?.hide()
   if (JOB) return headless(JOB).catch(e => { console.error(e); app.exit(1) })
   if (SERVE) {
-    const port = flagValue('serve', '') === '0' ? 0 : +flagValue('serve', '') || readSettings(app.getPath('userData')).port, host = flagValue('host', '127.0.0.1')
-    web = await startWeb({ host, port, uiDir: join(import.meta.dirname, 'ui'), dataDir: app.getPath('userData'), handlers, accept: role => { if (role === 'compare') { if (!pkg) throw new Error('Open a package first, then choose the one to compare it with.'); if (active || experiment) throw new Error('Stop the run first.') } },
-      upload: (name, buf, role) => role === 'compare' ? comparePackageData(name, buf) : loadPackageData(name, buf),
-      download: o => { const { zip, file, summary } = buildExport(o); if (!zip) throw new Error('Nothing to change: no autofix found anything to correct, and no file has been changed.'); return { name: file, buf: zip, summary } }, onLive: n => { live.watchers += n - live.web; live.web = n; live.restart() } })
+    const port = flagValue('serve', '') === '0' ? 0 : +flagValue('serve', '') || readSettings(app.getPath('userData')).port
+    await startWebInterface({ host: flagValue('host', '127.0.0.1'), port })
     console.log(`Package Lab web interface: ${web.url}`)
   }
-  if (WINDOW) createWindow()
+  if (WINDOW) { buildTray(); createWindow(); keepCommand() }
   else if (pendingOpen) { openPath(pendingOpen); pendingOpen = null }
+  if (WINDOW && !SERVE && readSettings(app.getPath('userData')).autoStart) webStart()   // D5: a failure is a dialog (port in use), never silent
 })
 // On macOS the app stays open with no window (like other Mac apps); the Dock icon brings the window back.
 app.on('window-all-closed', () => { if (!web && !JOB && process.platform !== 'darwin') app.quit() })

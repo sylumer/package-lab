@@ -32,7 +32,21 @@
 
 ## Installing
 
-In the repo:
+**From the app.** Open Package Lab's **Settings** (⌘, on the Mac; Ctrl+, on Windows, in the **Package Lab** menu) and choose
+**Install** under **Command line**. It puts `package-lab` where your terminal finds it: on the Mac, `/usr/local/bin`
+(asking for your administrator password) or `~/.local/bin` if you decline; on Windows, `package-lab.cmd` in the
+`WindowsApps` folder, or the Package Lab folder added to your user PATH if WindowsApps isn't writable. The command runs the
+copy of Package Lab you installed it from. Package Lab has to be where it will stay: in Applications on the Mac, in a folder
+you unzipped to on Windows. It refuses to install from a temporary copy (one run from Downloads, or from a zip opened in
+Explorer) and says where to move it first. **Uninstall** removes only the command Package Lab made.
+
+If the command runs another copy, the installed Package Lab points it at the copy you open, at launch, when **Keep the command
+line pointing at this copy** is on (the default). It says so in a notice and in a line under **Command line** in Settings. On the
+Mac it asks first if that needs your administrator password. A copy run from the source never does this. The Windows zip also has `package-lab.cmd` beside `Package Lab.exe`, which
+runs from the unzipped folder with no install. Open a new Terminal (PowerShell on Windows) after installing, then run
+`package-lab doctor`: it says which copy the command runs.
+
+**From the source (contributors).** In the repository, with Node.js 20 or later:
 
 ```bash
 npm install
@@ -45,7 +59,7 @@ npm link
 ```
 
 Without linking, use `node bin/package-lab.js`. Commands that run a package (`run`, `experiment`, `discover`, `drill`, `cycle`, `diff --run`, `batch --run`, `report --run`, `open`, `serve`)
-need Electron. That is either this repo's own (installed by `npm install`) or `/Applications/Package Lab.app`. `analyze`,
+need Electron. That is either this repo's own (installed by `npm install`) or the Package Lab app. `analyze`,
 `items` and plain `report` need only Node.
 
 ## Commands
@@ -63,6 +77,7 @@ need Electron. That is either this repo's own (installed by `npm install`) or `/
 | `diff <a.zip> <b.zip>` | What changed between two packages: files with text diffs, manifest, loading path and findings; with `--run`, how far each got |
 | `batch <folder \| zips…>` | Checks every package in a folder (or the zips named): one row each, with its verdict. `--run` runs each one too. [Details](#batch) |
 | `doctor` | Checks this Mac can run Package Lab (Node, Electron, Playwright and WebKit, the data folder, the web interface port in [Settings](#settings), the installed app) and lists the names the options accept. Says what to do next |
+| `webkit [install \| update \| remove]` | Shows, or sets up, updates or removes, what WebKit runs need: Playwright and its WebKit, in the data folder. [Details](#webkit) |
 | `report <package.zip \| run.json>` | Writes an HTML report of the package, of a run (`--run`), or of a saved run. Each `file:line` in a finding's evidence links to a read-only excerpt (±20 lines) of that file, from the package or the saved run's sources |
 | `open [package.zip]` | Opens the desktop app, optionally with a package |
 | `serve` | Starts the [web interface](web.md) |
@@ -329,8 +344,12 @@ node -e "import('./src/instrument.js').then(m => { const t = JSON.parse(require(
 
 `--browser webkit` runs the content in Safari's engine through Playwright, in a Node process of the CLI (not Electron),
 with the same test LMS, package files, changed files, pins, answers, profile and storage setting. It is an optional
-extra: install it with `npm i -D playwright && npx playwright install webkit` in the Package Lab folder. Without it the
-command exits with status 2 and says so.
+extra, not bundled (about 300 MB): `package-lab webkit install` downloads Playwright (the version this Package Lab pins,
+checked against its published checksum) and its WebKit into the data folder, where the app and the command line both
+find them. That copy is used first; a source checkout with Playwright in `node_modules` (`make webkit`) is the fallback. Without either the
+command exits with status 2 and says so. `package-lab webkit` shows what is installed, `webkit update` fetches the
+version a newer Package Lab pins, and `webkit remove` gets the space back; `--json` prints the status
+(`installed`, `pinned`, `update`, `folder`). The same set-up is in the desktop app and web interface (Settings › WebKit).
 
 ```bash
 package-lab run course.zip --browser webkit --viewport iphone --out ios.json
@@ -858,7 +877,7 @@ itself fails. The checks:
 |---|---|
 | `node` | Node.js is 20 or later |
 | `electron` | Electron is installed in this repo, or Package Lab.app is installed: packages can be run |
-| `webkit` | Playwright is installed with its WebKit: `--browser webkit` works |
+| `webkit` | Playwright is installed with its WebKit, from the data folder (`package-lab webkit install`) or `node_modules`: `--browser webkit` works |
 | `data` | Package Lab's data folder (`PACKAGE_LAB_DATA`, or the default) exists |
 | `port` | The port (the one in Settings, 4880 unless changed, or `--port`, a whole number from 1 to 65535: anything else is an error, status 2) is free for `serve`, both on this Mac only (127.0.0.1) and on every address (0.0.0.0) |
 | *(not a check)* | The installed app is reported as the top-level `app`, not in `checks`, so `checks` lists only what runs need. The text output shows it on its own line |
@@ -867,16 +886,17 @@ itself fails. The checks:
 
 ```json
 {
-  "version": "0.3.0", "ok": true,
+  "version": "0.4.0", "ok": true,
   "checks": [{ "id": "electron", "label": "Electron, to run packages", "ok": true, "detail": "/path/to/Electron" }, "…"],
   "capabilities": { "analyze": true, "run": true, "webkit": false },
   "profiles": ["generic", "moodle", "…"], "tools": ["xyleme", "…"], "viewports": ["iphone", "ipad", "android-phone"],
   "presets": ["standard", "api", "…"], "fixes": [{ "id": "manifest-case", "label": "Rename the manifest to imsmanifest.xml" }, "…"],
-  "app": { "path": "/Applications/Package Lab.app", "version": "0.3.0" }
+  "app": { "path": "/Applications/Package Lab.app", "version": "0.4.0" },
+  "command": { "path": "/usr/local/bin/package-lab", "runs": "/Applications/Package Lab.app/Contents/MacOS/Package Lab", "exists": true, "thisCopy": true }
 }
 ```
 
-`ok` is true when every check passes. `app` is `null` when Package Lab.app isn't in `/Applications` or `~/Applications`, else `{ path, version }` (the version from its `Info.plist`). `capabilities.run` needs Electron; `capabilities.webkit` needs Playwright and its WebKit (a WebKit run uses no Electron). The lists are the names `--profile`, `--tool`, `--viewport`, `experiment --preset` and
+`command` is the first `package-lab` on the PATH (`null` if there is none): `runs` is the program an installed wrapper starts, `exists` says whether what it runs is there, and `thisCopy` is true when doctor itself is running from that copy. Like `app`, it isn't a check. `ok` is true when every check passes. `app` is `null` when Package Lab.app isn't in `/Applications` or `~/Applications`, else `{ path, version }` (the version from its `Info.plist`). `capabilities.run` needs Electron; `capabilities.webkit` needs Playwright and its WebKit (a WebKit run uses no Electron). The lists are the names `--profile`, `--tool`, `--viewport`, `experiment --preset` and
 `fix --only` accept. The installed app is shown too, but it isn't a check: a Mac that runs packages from this repo's Electron is fine without it. `doctor` ends with a **To do** list (or *Ready*) for the checks that failed.
 
 ## open
@@ -905,6 +925,14 @@ Starts the [web interface](web.md) and prints its address with the access token.
 | `--show-runs` | Shows content windows on this Mac while they run (they're hidden otherwise) |
 | `--url` | Prints the address (from the saved token) and exits |
 | `--json` | With `--url`: prints `{ url }`. Without `--url` it is refused (status 2): a running server has no JSON output |
+
+When Package Lab is open, `serve` can't run: the app and `serve` would share one data folder. `serve` exits with status 1
+and says why. Either start the web interface from the app (**File › Web Interface › Start**, or the Package Lab icon in the
+menu bar or notification area), then run `serve --url` to print its address, or quit Package Lab and run `serve` again.
+The app can also start the web interface when it opens (Settings: **Start the web interface when Package Lab opens**).
+
+The other way round works too: if you open Package Lab while a `serve` is running, that `serve` process turns into the app, with its
+window, menu and status icon, and the web interface keeps running at the same address.
 
 ## settings
 
@@ -1052,7 +1080,7 @@ Input goes to the newest open window of the run: a popup the content opened, or 
 | `PACKAGE_LAB_APP` | A copy of the desktop app (the `.app` on a Mac, `Package Lab.exe` on Windows), for portable copies. `open` starts it in place of the installed app. `run` and `serve` use it only when this repo's Electron isn't installed. `doctor` reports it as the installed app |
 | `PACKAGE_LAB_DATA` | Moves Package Lab's data folder (saved runs, web token, reference sign-ins, settings) for `serve`, `open` and `settings`. Default `~/Library/Application Support/Package Lab` on a Mac, `%APPDATA%\Package Lab` on Windows, and `$XDG_CONFIG_HOME/Package Lab` (or `~/.config/Package Lab`) on Linux |
 | `NO_COLOR` | Plain text output |
-| `PACKAGE_LAB_NO_PLAYWRIGHT` | `1` makes Playwright fail to load, as it does where it isn't installed, so `--browser webkit` refuses with its how-to-install message. For Package Lab's own tests |
+| `PACKAGE_LAB_NO_PLAYWRIGHT` | `1` makes Playwright fail to load, as it does where it isn't set up, so `--browser webkit` refuses with its set-up message. For Package Lab's own tests |
 | `PACKAGE_LAB_FORCE_TRACE` | `1` traces every package run, as `--trace` does. For Package Lab's own tests |
 
 ## Examples

@@ -56,6 +56,8 @@ src/
   recorder.js           CDP recorder: one per run window or popup; probeSource (the script put into every frame)
   launch.js             What every browser's run shares, in plain Node: serveRequest, launchPlan, the findings of a finished run, savedRun (P2.3)
   webkit-runner.js      WebKit runs through Playwright, in plain Node, not Electron (P2.3)
+  webkit-setup.js       Download, verify, install, update and remove Playwright and WebKit in the data folder (W1)
+  cli-install.js        The command line installed from Settings (A2): the wrapper scripts, the locations, the temporary-copy check, the Windows user PATH helpers; pure, platform passed in
   host/                 Loaded inside the run window
     host.html, host.js  The test LMS page (host.js also runs in wrap.html)
     wrap.html           An empty LMS frame (for frame depth); may hold the API (a profile's apiWhere)
@@ -570,9 +572,14 @@ and `savedRun`. `launchPlan` takes `origins`: `WEBKIT_ORIGINS` (`https://lms.lab
 script put into every frame (storage mode, pins, shape and trace probes, then `probe.js`), for both browsers.
 
 **WebKit runner.** `src/webkit-runner.js` (`runWebkit`, `runJob`, and a script mode: `node webkit-runner.js job.json`)
-runs in Node, never Electron. `loadPlaywright()` does `import('playwright')`; if it is missing (or `PACKAGE_LAB_NO_PLAYWRIGHT=1`),
-it throws "WebKit runs need Playwright, which isn't installed here. Install it with: npm i -D playwright && npx playwright
-install webkit". Playwright is an optional devDependency; nothing else imports it. What a run does:
+runs in Node, never Electron. `loadPlaywright()` uses the data folder's copy first, when it is set up
+(`<data>/webkit/playwright-core`, set up by `src/webkit-setup.js`, with `PLAYWRIGHT_BROWSERS_PATH` pointing at
+`<data>/webkit/browsers`), then `import('playwright')` (a source checkout, whose browsers may never have been downloaded); if neither is there (or `PACKAGE_LAB_NO_PLAYWRIGHT=1`) it throws "WebKit runs need Playwright and
+WebKit, which aren't set up yet…". The data folder is `PACKAGE_LAB_DATA`, which the apps set for the runner. Playwright is not
+bundled: it is a devDependency (pruned from the app), and `webkit-setup.js` downloads the pinned `playwright-core` from the npm
+registry (version, URL and sha512 in `src/webkit-pin.json`, written from `package-lock.json` by `npm run webkit-pin`; a test
+fails when they differ), unpacks it with a small tar reader that refuses unsafe paths and links, and runs its own
+`cli.js install webkit` as Node. After changing the Playwright version, run `npm run webkit-pin`. What a run does:
 
 - Launches WebKit with one context: the viewport (`options.viewport`, else 1100 × 800, the Electron window), device scale
   factor, `isMobile`, `hasTouch`, and a user agent (a pinned `navigator.userAgent`, else the device's).

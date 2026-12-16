@@ -13,6 +13,7 @@ import { DOCS, GUIDE } from '../src/docs.js'
 import { guideHtml } from './guide-html.js'
 import { guidePdf } from './guide-pdf.js'
 import { zip } from '../src/zip.js'
+import { winRelativeWrapper } from '../src/cli-install.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url)), build = join(root, 'build')
 const electron = createRequire(import.meta.url)('electron'), run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' })
@@ -53,9 +54,9 @@ if (platform === 'win32' && !existsSync(join(build, 'icon.ico'))) {
   if (!existsSync(join(build, 'icon.png'))) run(electron, [join(root, 'scripts', 'icon.cjs')])
   run(electron, [join(root, 'scripts', 'icon.cjs'), '--ico'])
 }
-// The .ico stays in the Windows build, for the window's own icon (src/main.js).
-const keepIco = p => platform === 'win32' && (p === '/build' || p === '/build/icon.ico')
-const ignoreAll = p => keepIco(p) ? false : ignore(p)
+// The .ico stays in the Windows build, for the window's own icon (src/main.js); the status icons stay in both (committed, from scripts/icon.cjs --tray).
+const keepBuild = p => p === '/build' || (platform === 'win32' ? /^\/build\/(icon\.ico|trayWin(On|Off)(@2x)?\.png)$/ : /^\/build\/tray(Mac)(On|Off)Template(@2x)?\.png$/).test(p)
+const ignoreAll = p => keepBuild(p) ? false : ignore(p)
 
 const [out] = await packager({
   dir: root, out: join(root, 'dist'), overwrite: true, platform, arch,
@@ -70,7 +71,7 @@ const [out] = await packager({
 })
 
 if (platform === 'win32') {
-  // Sets the icon and version details with resedit (pure JavaScript, no Wine), then zips the folder: unzip it and run Package Lab.exe.
+  // Sets the icon and version details with resedit (pure JavaScript, no Wine), then zips the folder (with package-lab.cmd beside the exe, the command line): unzip it and run Package Lab.exe.
   const { NtExecutable, NtExecutableResource, Data, Resource } = await import('resedit')
   const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const exePath = join(out, 'Package Lab.exe'), exe = NtExecutable.from(readFileSync(exePath)), res = NtExecutableResource.from(exe)
@@ -81,6 +82,7 @@ if (platform === 'win32') {
   info.setStringValues({ lang: 1033, codepage: 1200 }, { FileVersion: version, ProductVersion: version, ProductName: 'Package Lab', FileDescription: 'Package Lab', CompanyName: 'Package Lab', LegalCopyright: 'Package Lab', InternalName: 'Package Lab', OriginalFilename: 'Package Lab.exe' })
   info.outputToResourceEntries(res.entries); res.outputResource(exe)
   writeFileSync(exePath, Buffer.from(exe.generate()))
+  writeFileSync(join(out, 'package-lab.cmd'), winRelativeWrapper())   // the command line, beside the exe: runs from the unzipped folder, and Settings installs a copy of it that points here
   const top = `Package Lab-win32-${arch}`, files = new Map(), walk = d => readdirSync(d, { withFileTypes: true }).forEach(e => e.isSymbolicLink() ? 0 : e.isDirectory() ?   // symlinks (node_modules/.bin) mean nothing on Windows
     walk(join(d, e.name)) : files.set(`${top}/${relative(out, join(d, e.name)).split(sep).join('/')}`, readFileSync(join(d, e.name))))
   walk(out)

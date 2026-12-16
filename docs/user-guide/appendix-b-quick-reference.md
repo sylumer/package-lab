@@ -76,7 +76,7 @@ On Windows, Ctrl replaces ⌘ and Alt replaces ⌥.
 
 ## The commands
 
-These need the Package Lab source code ([chapter 14](14-working-at-scale.md#before-you-start-the-source-code)).
+These need the command line, which you install from **Settings › Command line** ([chapter 14](14-working-at-scale.md#before-you-start-the-command-line)). In Terminal or PowerShell.
 
 | Command | Does |
 |---|---|

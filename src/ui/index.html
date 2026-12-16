@@ -41,6 +41,7 @@
     <button id="cycle" type="button" disabled title="Run, leave, resume from the save, and check the content kept its place." aria-label="Test saving"><svg class="icon" aria-hidden="true"><use href="#i-test-saving"/></svg><span class="tb-label">Test saving</span></button>
     <span class="spacer"></span>
     <button id="show-live" type="button" class="link" hidden>Show in Package Lab</button>
+    <button id="web-on" type="button" class="chip" hidden aria-label="Web interface is on: copy its address">Web on</button>
     <span id="status" role="status"></span>
     <button id="inspector-toggle" type="button" aria-pressed="false" title="Show or hide the inspector on the right." aria-label="Inspector"><svg class="icon" aria-hidden="true"><use href="#i-sidebar-right"/></svg><span class="tb-label">Inspector</span></button>
     <button id="open-settings" type="button" hidden title="Appearance." aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span class="tb-label">Settings</span></button>
@@ -87,6 +88,7 @@
       <div class="gwrap"><details class="group" open><summary>Browser and device</summary>
         <label>Browser <select id="browser" title="Chromium is the app’s own browser. WebKit is Safari’s engine.">
           <option value="chromium">Chromium</option><option value="webkit">WebKit (Safari’s engine)</option></select></label>
+        <div id="wk-need" hidden><p class="small" id="wk-explain"></p><p class="small"><button type="button" id="wk-setup">Set up WebKit…</button> <span class="muted" id="wk-progress" role="status"></span></p></div>
         <label>Device size <select id="viewport" title="Run at a phone or tablet size, with touch and that device’s user agent.">
           <option value="">Window as it is</option><option value="iphone">iPhone (390×844)</option><option value="ipad">iPad (820×1180)</option><option value="android-phone">Android phone (412×915)</option><option value="custom">Custom size…</option></select></label>
         <div id="viewport-custom" class="fields" hidden><label>Width <input id="viewport-w" type="number" min="100" max="10000" value="390"></label> <label>Height <input id="viewport-h" type="number" min="100" max="10000" value="844"></label></div>
@@ -135,7 +137,19 @@
     <label><input type="radio" name="theme" value="system"> System</label> <label><input type="radio" name="theme" value="light"> Light</label> <label><input type="radio" name="theme" value="dark"> Dark</label></fieldset>
   <p class="muted small" id="set-theme-note"></p>
   <p id="set-port-row"><label>Web interface port <input id="set-port" type="number" min="1024" max="65535" step="1"></label> <button type="button" class="link" id="set-reset">Reset to default</button></p>
-  <p class="muted small" id="set-port-help">Used when the web interface starts: package-lab serve and the desktop app’s --serve. Takes effect the next time it starts. Default 4880.</p>
+  <p class="muted small" id="set-port-help">Used when the web interface starts: package-lab serve, File › Web Interface and the desktop app’s --serve. If it is on, it restarts on the new port. Default 4880.</p>
+  <p id="set-network-row"><label><input type="checkbox" id="set-network"> Allow other devices on this network</label></p>
+  <p class="muted small" id="set-network-help">Off: only this computer can use the web interface. On: anyone on your network who has its address can.</p>
+  <p id="set-autostart-row"><label><input type="checkbox" id="set-autostart"> Start the web interface when Package Lab opens</label></p>
+  <fieldset id="set-cli"><legend>Command line</legend>
+    <p id="cli-state" role="status">Checking…</p>
+    <p class="muted small" id="cli-note" role="status" hidden></p>
+    <p><button type="button" id="cli-install">Install</button> <button type="button" class="secondary" id="cli-uninstall">Uninstall</button></p>
+    <p><label><input type="checkbox" id="cli-keep"> Keep the command line pointing at this copy</label></p>
+    <p class="muted small">Puts <code>package-lab</code> on your PATH, so Terminal or PowerShell can check and run packages, and run many at once. When the command runs another copy of Package Lab, it is updated to this one at launch.</p></fieldset>
+  <fieldset id="set-webkit"><legend>WebKit</legend>
+    <p class="small" id="wk-status"></p><p class="muted small" id="wk-detail"></p>
+    <p><button type="button" class="secondary" id="wk-s-setup">Set up WebKit…</button> <button type="button" class="secondary" id="wk-s-remove">Remove</button> <span class="muted small" id="wk-s-progress" role="status"></span></p></fieldset>
   <p class="muted small" id="set-status" role="status"></p>
   <form method="dialog"><button class="secondary" id="set-cancel">Close</button> <button type="button" id="set-save">Save port</button></form></dialog>
 <dialog id="record-dialog" aria-labelledby="record-title"><h2 id="record-title"></h2><p id="record-note" class="muted small"></p>
