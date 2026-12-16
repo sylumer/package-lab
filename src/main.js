@@ -55,7 +55,14 @@ import { instrument, instrumentHtml, restoreTrace, lastEvents, eventCount, MAX_T
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 
 // Windows shows a toast only from an app with an identity: an unsigned portable exe has none until it sets one (no Start-menu shortcut needed).
-if (process.platform === 'win32') app.setAppUserModelId('com.sylumer.package-lab')
+// Without a registered display name, the toast's header shows the raw ID: name it under HKCU (no admin, harmless if it fails).
+const AUMID = 'com.sylumer.package-lab'
+if (process.platform === 'win32') {
+  app.setAppUserModelId(AUMID)
+  const key = `HKCU\\Software\\Classes\\AppUserModelId\\${AUMID}`, icon = join(app.getAppPath(), 'build', 'trayWinOn@2x.png')
+  execFile('reg', ['add', key, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', 'Package Lab', '/f'], () => {})
+  execFile('reg', ['add', key, '/v', 'IconUri', '/t', 'REG_SZ', '/d', icon, '/f'], () => {})
+}
 protocol.registerSchemesAsPrivileged([{ scheme: 'lab', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
 // ---- Flags ----

@@ -83,9 +83,10 @@ export function installBrowser({ data, onProgress = () => {}, node = process.exe
   const { lib, browsers } = paths(data)
   return new Promise((done, fail) => {
     const child = spawn(node, [join(lib, 'cli.js'), 'install', 'webkit'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } })
+      env: { ...process.env, NO_COLOR: '1', PLAYWRIGHT_BROWSERS_PATH: browsers, ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } })
     let tail = ''
-    const take = d => { for (const l of String(d).split(/[\r\n]+/)) if (l.trim()) { onProgress(l.trim()); tail = (tail + '\n' + l.trim()).slice(-800) } }
+    // Lines without terminal colour codes, which Playwright sends even into a pipe.
+    const take = d => { for (const l of String(d).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/[\r\n]+/)) if (l.trim()) { onProgress(l.trim()); tail = (tail + '\n' + l.trim()).slice(-800) } }
     child.stdout.on('data', take); child.stderr.on('data', take)
     child.on('error', fail)
     child.on('exit', code => code === 0 ? done() : fail(new Error(`WebKit’s download failed (exit ${code}).${tail ? '\n' + tail.trim().split('\n').slice(-3).join('\n') : ''}`)))
