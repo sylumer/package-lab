@@ -52,7 +52,8 @@ export async function runWebkit({ plan, wait = 10, stop = () => false, onReady }
   const pw = await loadPlaywright(), vp = o.viewport
   let browser
   try { browser = await pw.webkit.launch() } catch (e) {
-    throw new Error(/Executable doesn.t exist|install/i.test(e.message) ? INSTALL : `WebKit didn’t start: ${e.message.split('\n')[0]}`)
+    // Only a missing browser means "not set up"; anything else (a missing system library, a crash) is shown as it is, first lines only.
+    throw new Error(/Executable doesn.t exist/i.test(e.message) ? INSTALL : `WebKit didn’t start: ${e.message.split('\n').filter(l => l.trim()).slice(0, 6).join('\n')}`)
   }
   try {
     const ctx = await browser.newContext({ viewport: { width: vp?.width ?? 1100, height: vp?.height ?? 800 }, deviceScaleFactor: vp?.deviceScaleFactor ?? 1, isMobile: !!vp?.mobile, hasTouch: !!vp?.touch,
