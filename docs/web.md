@@ -100,9 +100,16 @@ By default it listens on `127.0.0.1`, so only this Mac can reach it. Choose one 
    `package-lab serve --host 0.0.0.0`, which prints an address with the Mac's network IP. The connection is plain HTTP,
    so use this only on a network you trust.
 
-   The first time, the system firewall may ask whether to let Package Lab accept connections. macOS may ask about
-   incoming connections. Windows Defender Firewall shows an **Allow access** prompt. If you decline, other devices can't
-   connect, and you can change the answer in the firewall's settings.
+   The first time, the system firewall may ask whether to let Package Lab accept connections: choose **Allow**
+   (**Allow access** on Windows). If it was declined, or no prompt came, other devices can't connect until you allow it:
+
+   - **Mac:** System Settings › Network › Firewall › Options…, set Package Lab to **Allow incoming connections**.
+   - **Windows:** Start › Settings › Privacy & security › Windows Security › Firewall & network protection › **Allow an
+     app through firewall** › **Change settings**, then tick Package Lab for **Private** (and **Public** only if you
+     must). This needs an administrator. Windows treats a network marked **Public** as untrusted: on your own network,
+     set it to **Private** in Settings › Network & internet › (Wi-Fi or Ethernet) › **Network profile type**.
+
+   Each copy of Package Lab in a different folder counts as a different app to the firewall.
 3. **Tailscale or a VPN.** Use `--host 0.0.0.0` (or the VPN address) and the Mac's address on that network.
 4. **Screen Sharing.** To use the desktop app itself from another Mac, use macOS Screen Sharing; nothing else is
    needed.

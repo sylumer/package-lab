@@ -58,7 +58,7 @@ working from the source ([chapter 14](14-working-at-scale.md#from-the-source-cod
 | A “401” page | Open the address with its `?token=…`, as `serve` printed it |
 | “address already in use” | Something else is on the port. Change it in **Package Lab › Settings…**, or start with `--port` |
 | `package-lab serve` says Package Lab is already open | Only one copy can use its data folder. Start the web interface from the app and run `package-lab serve --url`, or quit Package Lab and run `serve` again |
-| Another device can't reach the web interface | Turn on **Allow other devices on this network** in Settings, and start the web interface again. Allow Package Lab through the firewall when asked: macOS may ask about incoming connections, and Windows Defender Firewall asks the first time. If you declined, allow it in the firewall's settings |
+| Another device can't reach the web interface | Turn on **Allow other devices on this network** in Settings, and start the web interface again. Allow Package Lab through the firewall when asked: macOS may ask about incoming connections, and Windows Defender Firewall asks the first time. If you declined, or no prompt came, allow it in the firewall's settings: the steps for Mac and Windows are in [Web interface](../web.md#reaching-it-from-another-device) |
 | “Lost the connection” | The server stopped or the network dropped. The page reconnects by itself |
 | The Live picture doesn't change | It's sent only when the course changes. Click something |
 

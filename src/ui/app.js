@@ -697,7 +697,7 @@ $('summary').onclick = () => openInspector('settings')
 let settingsDefault = 4880
 const setNote = t => { $('set-status').textContent = t }
 const setTheme = t => { if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
-const THEME_NOTE = 'System follows the Mac. Run windows always show the course the Mac’s own appearance.'
+const THEME_NOTE = isMac ? 'System follows the Mac. Run windows always show the course the Mac’s own appearance.' : 'System follows Windows. Run windows always show the course in Windows’ own appearance.'
 const showTheme = t => { setTheme(t); const r = document.querySelector(`input[name=theme][value=${t === 'light' || t === 'dark' ? t : 'system'}]`); if (r) r.checked = true }
 if (lab.web) showTheme(store.get('pl.theme')); else lab.invoke('settings').then(s => showTheme(s.theme)).catch(() => {})
 for (const r of document.querySelectorAll('input[name=theme]')) r.onchange = () => { setTheme(r.value); if (lab.web) store.set('pl.theme', r.value); else act(() => lab.invoke('settings-set', { theme: r.value })) }
