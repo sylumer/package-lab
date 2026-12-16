@@ -1037,7 +1037,7 @@ async function cliInstall({ quiet = false } = {}) {
 async function cliInstalledDialog(r) {
   const mac = process.platform === 'darwin', where = r.viaPath ? `${dirname(r.path)} (the Package Lab folder), which is now on your PATH` : r.path
   const detail = [`The package-lab command is at ${where}, and runs this copy of Package Lab.`,
-    r.viaPath ? 'Open a new PowerShell or Command Prompt window so it sees the changed PATH.' : 'Open a new terminal window (PowerShell on Windows).',
+    r.viaPath ? 'Open a new PowerShell or Command Prompt window so it sees the changed PATH.' : mac ? 'Open a new Terminal window.' : 'Open a new PowerShell window.',
     r.fallback ? `${dirname(r.path)} isn’t on your PATH yet. In zsh, add it with:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile\nthen open a new Terminal window. Package Lab doesn’t change your shell files.` : '',
     'Try:\n  package-lab doctor', mac ? 'Tab completion for zsh:\n  package-lab completion zsh' : ''].filter(Boolean).join('\n\n')
   const { response } = await dialog.showMessageBox(ui ?? undefined, { message: 'The command line is installed.', detail, buttons: ['OK', 'Command Line Reference'], defaultId: 0, cancelId: 0 })

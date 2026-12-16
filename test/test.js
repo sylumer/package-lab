@@ -2145,7 +2145,8 @@ if (!process.argv.includes('--unit')) {
     {
       const bin = join(fakeHome, 'cmdbin'), name = isWin ? 'package-lab.cmd' : 'package-lab', pathEnv = { ...env, PATH: bin + (isWin ? ';' : ':') + (process.env.PATH ?? process.env.Path), Path: undefined }
       mkdirSync(bin, { recursive: true })
-      assert.equal(JSON.parse(node(['doctor', '--json'], { env: { ...env, PATH: process.env.PATH, Path: process.env.Path } }).stdout).command, null, 'doctor: no command on the PATH is null')
+      const sep = isWin ? ';' : ':', bare = (process.env.PATH ?? process.env.Path).split(sep).filter(d => !existsSync(join(d, name))).join(sep)   // without any package-lab already installed here
+      assert.equal(JSON.parse(node(['doctor', '--json'], { env: { ...env, PATH: bare, Path: undefined } }).stdout).command, null, 'doctor: no command on the PATH is null')
       writeFileSync(join(bin, name), wrapper(process.platform, process.execPath, cli))
       let c = JSON.parse(node(['doctor', '--json'], { env: pathEnv }).stdout).command
       assert.deepEqual([c.path, c.runs, c.exists, c.thisCopy], [join(bin, name), process.execPath, true, false], 'doctor: our wrapper on the PATH, found, from the source (not "this copy")')
