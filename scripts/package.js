@@ -53,9 +53,9 @@ if (platform === 'win32' && !existsSync(join(build, 'icon.ico'))) {
   if (!existsSync(join(build, 'icon.png'))) run(electron, [join(root, 'scripts', 'icon.cjs')])
   run(electron, [join(root, 'scripts', 'icon.cjs'), '--ico'])
 }
-// The .ico stays in the Windows build, for the window's own icon (src/main.js).
-const keepIco = p => platform === 'win32' && (p === '/build' || p === '/build/icon.ico')
-const ignoreAll = p => keepIco(p) ? false : ignore(p)
+// The .ico stays in the Windows build, for the window's own icon (src/main.js); the status icons stay in both (committed, from scripts/icon.cjs --tray).
+const keepBuild = p => p === '/build' || (platform === 'win32' ? /^\/build\/(icon\.ico|trayWin(On|Off)(@2x)?\.png)$/ : /^\/build\/tray(Mac)(On|Off)Template(@2x)?\.png$/).test(p)
+const ignoreAll = p => keepBuild(p) ? false : ignore(p)
 
 const [out] = await packager({
   dir: root, out: join(root, 'dist'), overwrite: true, platform, arch,

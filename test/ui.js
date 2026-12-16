@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -307,9 +308,95 @@ async function checks() {
   console.log('ui: macro editor ok')
   assert.deepEqual(await longTitles(win), [], 'no title attribute is longer than 100 characters')
   assert.deepEqual(errors, [], 'no uncaught errors in the window')
+  await webMenuChecks()
   await themeChecks()
   await webChecks()
   console.log('ui: web toolbar ok')
+}
+
+// Starting and stopping the web interface from the app (B1): File › Web Interface, the Web on indicator, the status icon, Settings and the
+// errors. The status icon can't be seen by the driver, so main.js keeps what it was given in globalThis.__plTray.
+const freePort = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
+const listens = port => new Promise(r => { const s = createServer().once('error', () => r(false)).listen(port, '127.0.0.1', () => s.close(() => r(true))) })
+const webItems = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Web Interface').submenu.items.map(i => i.label))
+const trayNow = () => app.evaluate(() => ({ icon: globalThis.__plTray.icon, tooltip: globalThis.__plTray.tooltip, labels: globalThis.__plTray.menu.items.map(i => i.label).filter(Boolean), size: globalThis.__plTray.size }))
+const trayClick = label => app.evaluate((_e, l) => globalThis.__plTray.menu.items.find(i => i.label === l).click(), label)
+const stubDialog = response => app.evaluate(({ dialog }, r) => { globalThis.dialogs = []; dialog.showMessageBox = async (...a) => { globalThis.dialogs.push(a.find(x => x?.message)); return { response: r } } }, response)
+const dialogs = () => app.evaluate(() => globalThis.dialogs)
+const until = async (fn, what) => { for (let i = 0; i < 100; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 100)) } throw new Error('never: ' + what) }
+async function webMenuChecks() {
+  const port = await freePort(), set = o => win.evaluate(o => lab.invoke('settings-set', o), o)
+  await set({ port })
+  assert.ok(await win.locator('#web-on').isHidden(), 'web menu: no Web on indicator while it is off')
+  assert.deepEqual(await webItems(), ['Start'], 'web menu: off, the menu offers Start')
+  const off = await trayNow()
+  assert.deepEqual([off.icon, off.tooltip, off.labels], ['off', 'Web interface off', ['Open Package Lab', 'Start Web Interface', 'Quit']], 'status icon: off, its tooltip and menu')
+  assert.ok(off.size.width > 0, 'status icon: the image file is there')
+  // Start from the menu: the address answers with a redirect that sets the cookie; without the token it is refused.
+  await menu('Start', 'File'); await win.locator('#web-on').waitFor()
+  const url = (await trayNow()).tooltip.replace('Web interface on: ', '')
+  assert.equal(await win.locator('#web-on').getAttribute('title'), url, 'web menu: the indicator’s title is the address')
+  assert.equal(new URL(url).port, String(port), 'web menu: it uses the port in Settings')
+  const r = await fetch(url, { redirect: 'manual' }), cookie = r.headers.getSetCookie()[0].split(';')[0]
+  assert.equal(r.status, 302, 'web menu: the address answers 302 and sets the cookie')
+  assert.equal((await fetch(url.split('?')[0], { redirect: 'manual' })).status, 401, 'web menu: without the token it is refused')
+  assert.deepEqual(await webItems(), ['Stop', 'Copy Address', 'Open in Browser', 'Reset Address…'], 'web menu: on, the menu offers Stop, Copy Address, Open in Browser, Reset Address…')
+  const on = await trayNow()
+  assert.deepEqual([on.icon, on.labels], ['on', ['Open Package Lab', 'Stop Web Interface', 'Copy Address', 'Quit']], 'status icon: on, its image and menu')
+  assert.ok(await win.locator('#web-on').isVisible() && await win.locator('#web-on').innerText() === 'Web on', 'web menu: the indicator says Web on')
+  await win.locator('#web-on').click(); await win.locator('#status', { hasText: 'Copied' }).waitFor()
+  assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), url, 'web menu: clicking the indicator copies the address')
+  assert.equal((await fetch(url.split('?')[0], { headers: { cookie } })).status, 200, 'web menu: the cookie signs in')
+  assert.deepEqual(await longTitles(win), [], 'web menu: no title attribute is longer than 100 characters, the indicator’s included')
+  // The web interface can't change Settings or start and stop itself: its handlers refuse them.
+  assert.equal((await fetch(url.split('?')[0].replace(/\/$/, '') + '/api/invoke/web-copy', { method: 'POST', headers: { cookie } })).status, 404, 'web menu: web-copy is desktop only')
+  // Reset Address…: confirm first (Cancel changes nothing); then a new address, and the old cookie and address stop working.
+  await stubDialog(1); await menu('Reset Address…', 'File'); await until(async () => (await dialogs()).length, 'the reset confirmation')
+  assert.equal((await trayNow()).tooltip, on.tooltip, 'reset: Cancel keeps the address')
+  await stubDialog(0); await menu('Reset Address…', 'File'); await until(async () => { const t = (await trayNow()).tooltip; return t !== on.tooltip && t.startsWith('Web interface on') }, 'the new address')   // it is off for a moment while it restarts
+  const url2 = (await trayNow()).tooltip.replace('Web interface on: ', '')
+  assert.equal((await fetch(url.split('?')[0], { headers: { cookie } })).status, 401, 'reset: the old cookie is refused')
+  assert.equal((await fetch(url, { redirect: 'manual' })).status, 403, 'reset: the old address is refused')
+  assert.equal((await fetch(url2, { redirect: 'manual' })).status, 302, 'reset: the new address works')
+  // Stop from the status icon: the indicator goes, the port is free, the menu offers Start.
+  await trayClick('Stop Web Interface'); await win.locator('#web-on').waitFor({ state: 'hidden' })
+  assert.ok(await listens(port), 'stop: the port is free again')
+  assert.deepEqual([(await trayNow()).icon, await webItems()], ['off', ['Start']], 'stop: the status icon and menu go back')
+  // A port in use: a dialog that names it and opens Settings; the web interface stays off.
+  const taken = createServer().listen(port, '127.0.0.1'); await new Promise(r => taken.once('listening', r))
+  await stubDialog(0); await menu('Start', 'File'); await until(async () => (await dialogs()).length, 'the port-in-use dialog')
+  const [d] = await dialogs()
+  assert.ok(d.message.includes(String(port)) && d.buttons[0] === 'Open Settings', 'port in use: the dialog names the port and offers Settings')
+  await win.locator('#settings[open]').waitFor(); await win.keyboard.press('Escape'); await win.locator('#settings:not([open])').waitFor({ state: 'attached' })
+  assert.deepEqual([(await trayNow()).icon, await win.locator('#web-on').isHidden()], ['off', true], 'port in use: it stays off')
+  await new Promise(r => taken.close(r))
+  // Settings: the first time network access is turned on there is a warning (Cancel leaves it off), never again; changes restart a running web interface.
+  await stubDialog(1)
+  assert.equal((await set({ network: true })).settings.network, false, 'network: Cancel on the warning leaves it off')
+  assert.match((await dialogs())[0].detail, /anyone on your network[\s\S]*allow incoming connections/i, 'network: the warning explains the risk and the system prompt')
+  await stubDialog(0)
+  assert.deepEqual(Object.values(await set({ network: true }).then(r => ({ n: r.settings.network, w: r.settings.networkWarned }))), [true, true], 'network: Allow turns it on and remembers the warning')
+  await set({ network: false }); await stubDialog(0); await set({ network: true })
+  assert.equal((await dialogs()).length, 0, 'network: the warning is shown once')
+  await set({ network: false })
+  await menu('Start', 'File'); await win.locator('#web-on').waitFor()
+  const before = await trayNow(); const res = await set({ network: true })
+  assert.equal(res.error, null, 'network: a running web interface restarts with the change')
+  assert.equal((await fetch((await trayNow()).tooltip.replace('Web interface on: ', '').replace(/\/\/[^:/]+:/, '//127.0.0.1:'), { redirect: 'manual' })).status, 302, 'network: and still answers')   // by the loopback address: the LAN one can sit behind a firewall prompt
+  assert.ok(before.icon === 'on' && (await trayNow()).icon === 'on', 'network: it stays on')
+  await set({ network: false }); await menu('Stop', 'File'); await win.locator('#web-on').waitFor({ state: 'hidden' })
+  // The command line can't start beside the app: exit 1 with the reason (D7). Same data folder, so the same lock.
+  const cli = spawn(electron, [root, '--serve=0', '--no-window'], { env: { ...process.env, PACKAGE_LAB_DATA: join(dir(), 'data') }, stdio: ['ignore', 'ignore', 'pipe'] })
+  let err = ''; cli.stderr.on('data', d => { err += d })
+  const code = await new Promise(r => cli.once('exit', r))
+  assert.equal(code, 1, 'serve beside the app: exits 1')
+  assert.ok(/already open[\s\S]*File › Web Interface › Start[\s\S]*serve --url[\s\S]*Quit/.test(err), 'serve beside the app: says why and what to do')
+  // Start when Package Lab opens (D5): on at the next launch, with a dialog if its port is taken.
+  await set({ autoStart: true }); await start()
+  await win.locator('#web-on').waitFor()
+  assert.equal((await trayNow()).icon, 'on', 'auto start: the web interface is on after a launch')
+  await win.evaluate(() => lab.invoke('settings-set', { autoStart: false }))
+  console.log('ui: web interface menu ok')
 }
 
 // Appearance (E3.4): the choice in Settings sets data-theme and nativeTheme.themeSource at once, is still there after a restart, and never reaches a

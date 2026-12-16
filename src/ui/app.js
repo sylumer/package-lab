@@ -702,16 +702,25 @@ const showTheme = t => { setTheme(t); const r = document.querySelector(`input[na
 if (lab.web) showTheme(store.get('pl.theme')); else lab.invoke('settings').then(s => showTheme(s.theme)).catch(() => {})
 for (const r of document.querySelectorAll('input[name=theme]')) r.onchange = () => { setTheme(r.value); if (lab.web) store.set('pl.theme', r.value); else act(() => lab.invoke('settings-set', { theme: r.value })) }
 $('set-theme-note').textContent = lab.web ? 'Kept in this browser only. System follows this device.' : THEME_NOTE
-for (const id of ['set-port-row', 'set-port-help', 'set-save']) $(id).hidden = !!lab.web
+for (const id of ['set-port-row', 'set-port-help', 'set-save', 'set-network-row', 'set-network-help', 'set-autostart-row']) $(id).hidden = !!lab.web
+// The web interface's state, for the desktop window: the Web on indicator (click copies the address; the title is the address). Never shown in the web interface itself.
+const showWeb = w => { $('web-on').hidden = !w; $('web-on').title = w?.url ?? '' }
+if (!lab.web) { lab.invoke('state').then(s => showWeb(s.web)).catch(() => {}); lab.on('web', showWeb); $('web-on').onclick = () => act(async () => { await lab.invoke('web-copy'); say('Copied the web interface’s address.') }) }
 $('open-settings').hidden = !lab.web; $('open-settings').onclick = () => openSettings()
 function openSettings() {
   if (lab.web) { showTheme(store.get('pl.theme')); setNote(''); return $('settings').showModal() }
-  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; showTheme(s.theme); setNote(`Kept in ${s.path}`); $('settings').showModal() })
+  act(async () => { const s = await lab.invoke('settings'); settingsDefault = s.defaults.port; $('set-port').value = s.port; $('set-network').checked = s.network; $('set-autostart').checked = s.autoStart; showTheme(s.theme); setNote(`Kept in ${s.path}`); $('settings').showModal() })
 }
 $('set-reset').onclick = () => { $('set-port').value = settingsDefault }
+// The two checkboxes apply at once, like the appearance. Turning network access on the first time asks first (main shows the warning); Cancel leaves it off.
+for (const [id, key] of [['set-network', 'network'], ['set-autostart', 'autoStart']]) $(id).onchange = async () => {
+  try { const r = await lab.invoke('settings-set', { [key]: $(id).checked }); $(id).checked = r.settings[key]; setNote(r.error ?? '') }
+  catch (e) { $(id).checked = !$(id).checked; setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
+}
 $('set-save').onclick = async () => {
   try {
-    const { settings, free } = await lab.invoke('settings-set', { port: +$('set-port').value })
+    const { settings, free, error } = await lab.invoke('settings-set', { port: +$('set-port').value })
+    if (error) return setNote(error)
     if (!free) return setNote(`Something is already listening on port ${settings.port}; saved anyway — pick another if the web interface won’t start.`)
     $('settings').close(); say(`Saved: the web interface will use port ${settings.port}.`)
   } catch (e) { setNote(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) }
