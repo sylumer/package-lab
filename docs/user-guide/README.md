@@ -2,7 +2,7 @@
 
 From “what is a SCORM package?” to diagnosing a course nobody else can fix.
 
-*Edition 1.4, 16 December 2026, for Package Lab 0.3.0. See the [change log](changelog.md) for what changed.*
+*Edition 1.4, 16 December 2026, for Package Lab 0.4.0. See the [change log](changelog.md) for what changed.*
 
 This guide teaches Package Lab as a course, in order. Each chapter builds on the one before, and most have exercises
 on a set of practice packages that you build in [chapter 3](03-install-and-practice-kit.md). Sixteen of the nineteen

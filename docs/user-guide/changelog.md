@@ -1,11 +1,10 @@
 # Change log
 
-What changed in each edition of this guide, newest first. The guide describes **Package Lab 0.3.0**, with the fixes
-listed under edition 1.2. Where the app and the guide disagree, the app is right: please report it.
+What changed in each edition of this guide, newest first. The guide describes **Package Lab 0.4.0**. Where the app and the guide disagree, the app is right: please report it.
 
 ## Edition 1.4 (16 December 2026)
 
-The command line, the web interface and WebKit no longer need Package Lab's source code. Each is set up from the app.
+For Package Lab 0.4.0. The command line, the web interface and WebKit no longer need Package Lab's source code. Each is set up from the app.
 
 **New**
 
