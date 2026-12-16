@@ -48,6 +48,12 @@ jobs:
           $cmd = Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}/package-lab.cmd"
           & $cmd webkit install; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $cmd webkit --json
+          # Temporary diagnosis: load and launch WebKit as the runner does, and print any error in full.
+          $app = Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}"
+          $runner = ([System.Uri](Join-Path $app 'resources\app\src\webkit-runner.js')).AbsoluteUri
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & (Join-Path $app 'Package Lab.exe') -e "import('$runner').then(async m => { const s = await import(new URL('./webkit-setup.js', '$runner')); console.log('status', JSON.stringify(s.status(s.dataFolder()))); const pw = await m.loadPlaywright(); console.log('exe', pw.webkit.executablePath()); const b = await pw.webkit.launch(); console.log('launched'); await b.close() }).catch(e => console.log('ERR', e.stack))"
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
           & $cmd run (Join-Path (Resolve-Path kit) '10-fails-in-safari.zip') --browser webkit --wait 8
           "exit $LASTEXITCODE"
           if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
