@@ -39,3 +39,15 @@ jobs:
           $out = & ./test/windows/packaged-cli.ps1 -App (Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}") -Kit (Resolve-Path kit)
           $out
           if ($out -match 'FAIL') { exit 1 }
+      # WebKit set up from the packaged app, as a user would (W1), then a WebKit run. The data folder is a fresh one.
+      - name: WebKit from the packaged app
+        shell: pwsh
+        env:
+          PACKAGE_LAB_DATA: ${{ runner.temp }}\pl-data
+        run: |
+          $cmd = Resolve-Path "dist/Package Lab-win32-${{ matrix.arch }}/package-lab.cmd"
+          & $cmd webkit install; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmd webkit --json
+          & $cmd run (Join-Path (Resolve-Path kit) '10-fails-in-safari.zip') --browser webkit --wait 8
+          "exit $LASTEXITCODE"
+          if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
