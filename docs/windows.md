@@ -94,7 +94,10 @@ that runs the suite on a Windows runner once it is pushed.
    beside `Package Lab.exe`). Then, in PowerShell, run `package-lab doctor`. Note: each line of its output, especially
    the Electron, Playwright and WebKit lines and the data folder.
 
-## Checked in CI
+## How it is checked
 
 Windows x64 and arm64 are checked in CI: the unit and UI tests, the packaged command line from PowerShell and Command
-Prompt, WebKit set-up and a WebKit run. The steps above are for checking it by hand.
+Prompt, WebKit set-up and a WebKit run. Both builds were also checked by hand on Windows 11 on Arm (the x64 build runs
+there under emulation): unzipping a download, installing the command from Settings, the web interface reached from
+another computer, the notification-area icon, a second copy taking over the command, and WebKit set-up. The steps above
+are for checking it by hand.
